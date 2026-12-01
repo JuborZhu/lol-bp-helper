@@ -14,7 +14,7 @@
  */
 
 const PLUGIN = 'bp-helper';
-const VERSION = '2.2';
+const VERSION = '2.2.1';
 const OPGG = 'https://lol-api-champion.op.gg/api/global/champions';
 const DDRAGON = 'https://ddragon.leagueoflegends.com';
 const CACHE_PREFIX = `${PLUGIN}:cache:`;
@@ -627,9 +627,10 @@ export async function analyze(session, { pool = {}, tier = DEFAULT_TIER, posOver
     wanted: crossTargets.length,
     ok: cross.length,
     patch: cross[0]?.patch ?? '',
-    // fetch 直接失败（TypeError）说明代理没开；HTTP 错误说明代理在但上游出错
+    // fetch 直接失败（TypeError）说明代理没开；404 是这个敌人很少走这条路、没有数据；其他 HTTP 错误是上游出错
     proxyDown: crossErrors.some((e) => !e.startsWith('HTTP')),
-    error: crossErrors[0] ?? '',
+    noData: crossErrors.filter((e) => e.startsWith('HTTP 404')).length,
+    error: (crossErrors.find((e) => !e.startsWith('HTTP 404')) ?? '').replace(/:\s*https?:\/\/\S+/, ''),
   };
 
   const mu = (id, pos) => fetched[`${id}:${pos}`] ?? null;
@@ -857,13 +858,26 @@ export function summarizeLane(games) {
   };
 }
 
+// 辅助装（世界地图集及其升级）、辅助常带的召唤师技能（虚弱、点燃）
+const SUPPORT_ITEMS = new Set([3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877]);
+const SUPPORT_SPELLS = new Set([3, 14]);
+
 function gamePos(p) {
   if (p.spell1Id === SMITE || p.spell2Id === SMITE) return 'jungle';
   const { lane, role } = p.timeline ?? {};
   if (lane === 'JUNGLE') return 'jungle';
   if (lane === 'TOP') return 'top';
   if (lane === 'MIDDLE' || lane === 'MID') return 'middle';
-  if (lane === 'BOTTOM' || lane === 'BOT') return role === 'DUO_SUPPORT' ? 'utility' : 'bottom';
+  if (lane === 'BOTTOM' || lane === 'BOT') {
+    // 国际服是 DUO_SUPPORT / DUO_CARRY；国服的战绩里没有这个区分（下路两人都按下路记），
+    // 所以再看辅助装和召唤师技能
+    if (/SUPPORT/i.test(role ?? '')) return 'utility';
+    if (/CARRY/i.test(role ?? '')) return 'bottom';
+    const items = [0, 1, 2, 3, 4, 5, 6].map((i) => p.stats?.[`item${i}`]);
+    if (items.some((id) => SUPPORT_ITEMS.has(id))) return 'utility';
+    if (SUPPORT_SPELLS.has(p.spell1Id) || SUPPORT_SPELLS.has(p.spell2Id)) return 'utility';
+    return 'bottom';
+  }
   return '';
 }
 
@@ -1577,19 +1591,22 @@ export function goalProgress(games, goal, maxN = 30) {
 export function suggestGoals(games, existing = [], pos = '') {
   const list = games.filter((g) => !pos || g.pos === pos);
   if (list.length < 5) return [];
-  const avg = (k) => {
-    const vals = list.map((g) => GOAL_METRICS[k].get(g)).filter((v) => v != null);
+  const avg = (k, from = list) => {
+    const vals = from.map((g) => GOAL_METRICS[k].get(g)).filter((v) => v != null);
     return vals.length >= 5 ? vals.reduce((s, v) => s + v, 0) / vals.length : null;
   };
   const out = [];
-  const add = (metric, target, why) => {
-    if (!existing.some((x) => x.metric === metric && (x.pos ?? '') === pos)) out.push({ metric, target, pos, why });
+  const add = (metric, target, why, p = pos) => {
+    if (!existing.some((x) => x.metric === metric && (x.pos ?? '') === p)) out.push({ metric, target, pos: p, why });
   };
-  const isJungle = pos === 'jungle';
   const early = avg('early');
   if (early != null && early > 1) add('early', 1, `现在平均 ${early.toFixed(1)} 次`);
-  const cs10 = avg('cs10');
-  if (!isJungle && cs10 != null && cs10 < 75) add('cs10', Math.min(80, Math.round((cs10 + 6) / 5) * 5), `现在平均 ${Math.round(cs10)}`);
+  // 补刀目标只对单人线 / 射手有意义：没指定位置时按打得最多的那条线定，目标也只算那条线
+  const lanePos = pos || groupStats(list.filter((g) => ['top', 'middle', 'bottom'].includes(g.pos)), 'pos')[0]?.key || '';
+  const cs10 = ['top', 'middle', 'bottom'].includes(lanePos) ? avg('cs10', list.filter((g) => g.pos === lanePos)) : null;
+  if (cs10 != null && cs10 < 75) {
+    add('cs10', Math.min(80, Math.round((cs10 + 6) / 5) * 5), `${POS_LABEL[lanePos]}现在平均 ${Math.round(cs10)}`, lanePos);
+  }
   const gd10 = avg('gd10');
   if (gd10 != null && gd10 < 0) add('gd10', 0, `现在平均 ${Math.round(gd10)}`);
   const cw = avg('cw');
@@ -1914,6 +1931,9 @@ function crossNote(st) {
   if (!st || st.wanted === 0) return '';
   if (st.pending) return '<div class="bph-dim">对其他路数据加载中…（LoLalytics，首次每个敌人约 5 秒）</div>';
   if (st.ok === st.wanted) return `<div class="bph-dim">对其他路数据：LoLalytics ${esc(st.patch)}（${st.ok} 个敌方英雄）</div>`;
+  if (!st.proxyDown && st.ok + (st.noData ?? 0) === st.wanted) {
+    return `<div class="bph-dim">对其他路数据：LoLalytics ${esc(st.patch)}（${st.ok} 个敌方英雄；${st.noData} 个很少走这条路，没有数据）</div>`;
+  }
   if (st.proxyDown) {
     return '<div class="bph-warn">对其他路数据缺失：本地代理没连上。它应随英雄联盟自动启动；'
       + '刚打开客户端时可能要等几秒；还不行就双击桌面上的「BP 助手」（或 启动代理.bat）</div>';
@@ -2226,10 +2246,11 @@ const MARK_LABEL = { kill: '击杀', assist: '助攻', death: '阵亡' };
 
 /**
  * 小地图上的前 8 分钟路线（SVG 字符串）。games 里每局一条线；detail 为 true（单局）时标出分钟数、击杀 / 阵亡、拿到的资源。
- * mirror：红色方的对局旋转 180°，统一成蓝色方视角（召唤师峡谷是中心对称的）。
+ * mirror：红色方的对局沿反对角线翻转，统一成蓝色方视角：红色方基地翻到左下，上路还是上路、小龙坑还在下河道
+ * （不能旋转 180°，那样上路会变成下路）。
  */
 export function routeMap(games, { version = '', mirror = true, detail = false, cls = 'bph-s1' } = {}) {
-  const flip = (g, p) => (mirror && g.team === 200 ? [MAP_UNITS - p[0], MAP_UNITS - p[1]] : p);
+  const flip = (g, p) => (mirror && g.team === 200 ? [MAP_UNITS - p[1], MAP_UNITS - p[0]] : p);
   const px = (p) => [(p[0] / MAP_UNITS) * MAP_PX, MAP_PX - (p[1] / MAP_UNITS) * MAP_PX].map((v) => Number(v.toFixed(1)));
   let svg = `<svg class="bph-minimap" viewBox="0 0 ${MAP_PX} ${MAP_PX}" role="img">`;
   if (version) svg += `<image href="${DDRAGON}/cdn/${esc(version)}/img/map/map11.png" x="0" y="0" width="${MAP_PX}" height="${MAP_PX}" opacity="0.55"/>`;
@@ -2243,8 +2264,11 @@ export function routeMap(games, { version = '', mirror = true, detail = false, c
       svg += `<circle class="bph-dot ${cls}" cx="${end[0]}" cy="${end[1]}" r="3"><title>${esc(gameTime(g.t))} ${g.win ? '胜' : '负'}：${pts[pts.length - 1].m} 分钟时在这里</title></circle>`;
       continue;
     }
+    const objSeen = new Set();
     for (const o of g.route.objs ?? []) {
-      if (!o.xy) continue;
+      // 虚空巢虫一波有好几只，每只一个事件：同一种资源只标一次
+      if (!o.xy || objSeen.has(o.type)) continue;
+      objSeen.add(o.type);
       const [x, y] = px(flip(g, o.xy));
       svg += `<rect class="bph-objmark" x="${x - 4}" y="${y - 4}" width="8" height="8" transform="rotate(45 ${x} ${y})"><title>${clock(o.t)} 我方拿下${OBJ_LABEL[o.type] ?? o.type}</title></rect>`
         + `<text class="bph-mint" x="${x}" y="${y - 7}">${OBJ_SHORT[o.type] ?? ''}</text>`;
@@ -2286,7 +2310,7 @@ function renderRouteMaps(s, idx, mine, bench) {
     ${side(a, s.routeMine, 'route-mine', 'bph-s1', '你', '没有带位置数据的对局')}
     ${bench ? side(b, s.routeBench, 'route-bench', 'bph-s2', '本服高分', '这批对局没有位置数据，点「重新查找」') : ''}
   </div>
-  <div class="bph-foot">前 ${ROUTE_MINUTES} 分钟每分钟一个位置点（选单局时标出分钟数），红色方的对局已旋转成蓝色方视角（左下是自家基地）。
+  <div class="bph-foot">前 ${ROUTE_MINUTES} 分钟每分钟一个位置点（选单局时标出分钟数），红色方的对局已翻转成蓝色方视角（左下是自家基地，上路还是上路）。
     ○ 击杀 · ● 助攻 · ✖ 阵亡 · ◆ 我方拿下的资源；鼠标停在标记上看时间。</div>`;
 }
 

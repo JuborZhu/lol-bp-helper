@@ -344,6 +344,23 @@ test('parseMatchList：只留召唤师峡谷正常对局，按时间倒序，识
   assert.deepEqual(parseMatchList(null, 'p'), []);
 });
 
+test('parseMatchList：国服下路不分 DUO_CARRY / DUO_SUPPORT 时，按辅助装和召唤师技能认出辅助', () => {
+  const bot = (gameId, { role = 'DUO', spells = [4, 7], items = {} } = {}) => {
+    const g = mkGame(gameId, { lane: 'BOTTOM', role, spells });
+    Object.assign(g.participants[0].stats, items);
+    return g;
+  };
+  const list = parseMatchList({ games: { games: [
+    bot(1), // 闪现 + 治疗：射手
+    bot(2, { items: { item3: 3869 } }), // 辅助装升级
+    bot(3, { spells: [4, 3] }), // 虚弱
+    bot(4, { role: 'SUPPORT' }),
+    bot(5, { role: 'CARRY', spells: [4, 14] }), // 明确是射手（带点燃也是）
+    bot(6, { role: 'NONE', items: { item0: 3865 } }),
+  ] } }, 'p');
+  assert.deepEqual(Object.fromEntries(list.map((g) => [g.gameId, g.pos])), { 1: 'bottom', 2: 'utility', 3: 'utility', 4: 'utility', 5: 'bottom', 6: 'utility' });
+});
+
 function mkGameflow() {
   const p = (puuid, championId, selectedPosition = '') => ({ puuid, championId, summonerId: 0, gameName: `玩家${puuid}`, tagLine: '1234', selectedPosition });
   return {
@@ -575,7 +592,7 @@ test('analyze（联网+模拟代理）：对敌方其他路英雄各请求一次
     // 只请求非上路的两个敌人，且分路换成 LoLalytics 的叫法
     const reqs = mock.requests.map((r) => `${r.champ}:${r.lane}:${r.vslane}:${r.tier}`).sort();
     assert.deepEqual(reqs, ['orianna:middle:top:emerald_plus', 'vi:jungle:top:emerald_plus']);
-    assert.deepEqual({ ...a.crossStatus, error: '' }, { pending: false, wanted: 2, ok: 2, patch: '16.23', proxyDown: false, error: '' });
+    assert.deepEqual({ ...a.crossStatus, error: '' }, { pending: false, wanted: 2, ok: 2, patch: '16.23', proxyDown: false, noData: 0, error: '' });
     const ornn = a.recs.find((r) => r.id === 516);
     const viCross = ornn.parts.cross.find((x) => x.enemy === 254);
     assert.ok(viCross.lift > 0.05, '蔚对奥恩只有 40% ⇒ 奥恩对蔚明显高于平均');
@@ -607,8 +624,30 @@ test('analyze（联网+模拟代理）：上游出错时标记为部分缺失而
     assert.equal(a.crossStatus.ok, 0);
     assert.equal(a.crossStatus.proxyDown, false);
     assert.match(a.crossStatus.error, /^HTTP 502/);
+    assert.ok(!a.crossStatus.error.includes('http://'), '提示里不带网址');
   } finally {
     mock.close();
+  }
+});
+
+test('analyze（联网+模拟代理）：某个敌人很少走这条路（代理返回 404）时只提示没有数据，不当成出错', { skip: offline }, async () => {
+  const server = createServer((req, res) => {
+    const vi = req.url.includes('champ=vi');
+    res.writeHead(vi ? 200 : 404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify(vi ? { patch: '16.23', rows: [{ key: 'ornn', name: 'Ornn', wr: 0.4, expected: 0.48, games: 3000 }] } : { error: 'no data' }));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const idx = await getChampionIndex();
+    const a = await analyze(lockedSession(), { pool: mergePool({}, DEFAULT_POOL, idx), proxy: `http://127.0.0.1:${server.address().port}` });
+    assert.equal(a.crossStatus.ok, 1);
+    assert.equal(a.crossStatus.noData, 1);
+    assert.equal(a.crossStatus.error, '');
+    const html = renderBody({ tab: 'rec', analysis: a, idx, pool: {}, tier: a.tier });
+    assert.match(html, /1 个很少走这条路，没有数据/);
+    assert.ok(!html.includes('部分缺失') && !html.includes('http://127.0.0.1'));
+  } finally {
+    server.close();
   }
 });
 

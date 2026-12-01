@@ -48,7 +48,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import opgg
 import replay
 
-VERSION = '2.2'
+VERSION = '2.2.1'
 HOST = '127.0.0.1'
 PORT = 47321
 # 打包成 exe（bp_helper_exe.py）给朋友用时：数据放 %LOCALAPPDATA%\bp-helper，页面与插件用 exe 自带的
@@ -119,6 +119,10 @@ def parse_counters(page):
     return {'patch': patch.group(1) if patch else '', 'rows': rows}
 
 
+class NoData(ValueError):
+    """LoLalytics 上这个对局组合没有数据（该英雄很少走这条路，样本不够）。"""
+
+
 class Fetcher:
     """串行、限速、带磁盘缓存的 LoLalytics 抓取器。"""
 
@@ -154,7 +158,7 @@ class Fetcher:
                 self.last = time.time()
         data = parse_counters(page)
         if not data['rows']:
-            raise ValueError('页面里没有解析到对位数据（LoLalytics 可能改版，或该对局样本不足）')
+            raise NoData('页面里没有解析到对位数据（LoLalytics 可能改版，或该对局样本不足）')
         data.update({'champ': champ, 'lane': lane, 'vslane': vslane, 'tier': tier})
         tmp = path + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
@@ -412,6 +416,9 @@ def make_handler(fetcher, state=None, plugin_file=PLUGIN_FILE, opgg_client=None,
                 return self._send(400, {'error': 'bad params'})
             try:
                 return self._send(200, fetcher.get(champ, lane, vslane, tier))
+            except NoData:
+                # 不算出错：窗口按"这条路太少见、没有数据"处理
+                return self._send(404, {'error': 'no data'})
             except urllib.error.HTTPError as e:
                 log.warning('upstream %s for %s', e.code, self.path)
                 return self._send(502, {'error': f'LoLalytics 返回 HTTP {e.code}'})

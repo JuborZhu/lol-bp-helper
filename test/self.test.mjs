@@ -566,6 +566,12 @@ test('suggestGoals：挑最弱的几项，不重复已有目标，局数太少�
   assert.ok(!s2.some((x) => x.metric === 'early'));
   assert.deepEqual(suggestGoals(games.slice(0, 3), [], 'top'), []);
   assert.ok(!suggestGoals(games.map((g) => ({ ...g, pos: 'jungle' })), [], 'jungle').some((x) => x.metric === 'cs10'), '打野不推荐补刀目标');
+  // 不限位置时：补刀目标按打得最多的单人线 / 射手定，只算那条线（打野、辅助的补刀不会把平均拉低）
+  const mixed = [...games.slice(0, 6), ...Array.from({ length: 8 }, (_, i) => mkSummary(i + 50, { pos: 'utility', cs10: -60 }))];
+  const cs = suggestGoals(mixed, [], '').find((x) => x.metric === 'cs10');
+  assert.deepEqual([cs.pos, cs.target], ['top', 65]);
+  assert.match(cs.why, /上单现在平均 60/);
+  assert.ok(!suggestGoals(mixed.filter((g) => g.pos === 'utility'), [], '').some((x) => x.metric === 'cs10'));
 });
 
 test('renderSelf：目标追踪（进度、图、推荐、自定义）和单局报告里的达标情况', () => {
@@ -611,10 +617,10 @@ test('summarizeGame（v2）：前 10 分钟位置、参与的击杀 / 阵亡、�
   assert.equal(summarizeGame(mkLcuGame(2), null, 'me', ROLES).route, null);
 });
 
-test('routeMap：叠加多局 / 单局细节，红色方旋转成蓝色方视角', () => {
+test('routeMap：叠加多局 / 单局细节，红色方翻转成蓝色方视角（上路还是上路）', () => {
   const g = (id, team, path, extra = {}) => ({ id, team, t: id * 1e9, win: true, route: { path, early: [], objs: [], ...extra } });
   const blue = g(1, 100, [null, [3800, 7900], [4000, 8000]]);
-  const red = g(2, 200, [null, [11100, 7000], null]); // 旋转后 = (3800, 7900)
+  const red = g(2, 200, [null, [7000, 11100], null]); // 沿反对角线翻转后 = (3800, 7900)
   const html = routeMap([blue, red], { version: '1' });
   assert.match(html, /img\/map\/map11\.png/);
   const paths = [...html.matchAll(/<path class="bph-line bph-s1 bph-route-faint" d="([^"]+)"/g)].map((m) => m[1]);
@@ -622,13 +628,19 @@ test('routeMap：叠加多局 / 单局细节，红色方旋转成蓝色方视角
   assert.ok(paths[0].startsWith('M61.2,112.8'), paths[0]);
   assert.equal(paths[1], 'M61.2,112.8');
   assert.ok(!html.includes('class="bph-min '), '叠加时不标分钟数');
-  // 不旋转时红色方在右边
-  assert.ok(routeMap([red], { mirror: false }).includes('M178.8,127.2'));
+  // 不翻转时在原位置
+  assert.ok(routeMap([red], { mirror: false }).includes('M112.8,61.2'));
+  // 红色方在上路（左上角）的位置翻转后还在上路；小龙坑（下河道）翻转后还在下河道
+  const topRed = routeMap([g(5, 200, [null, [1500, 13500]])]).match(/d="M([\d.]+),([\d.]+)"/);
+  assert.ok(Number(topRed[1]) < 40 && Number(topRed[2]) < 40, `上路应在左上：${topRed[0]}`);
+  const drake = routeMap([g(6, 200, [null, [9866, 4414]])]).match(/d="M([\d.]+),([\d.]+)"/);
+  assert.ok(Number(drake[1]) > 140 && Number(drake[2]) > 140, `小龙坑应在右下：${drake[0]}`);
   // 单局：分钟数、击杀 / 阵亡、资源
   const one = routeMap([g(3, 100, [null, [3800, 7900], [5000, 6000]], {
     early: [{ t: 150000, type: 'kill', xy: [5000, 6000] }, { t: 400000, type: 'death', xy: [9866, 4414] }],
-    objs: [{ t: 330000, type: 'DRAGON', xy: [9866, 4414] }],
+    objs: [{ t: 330000, type: 'DRAGON', xy: [9866, 4414] }, { t: 340000, type: 'HORDE', xy: [5007, 10471] }, { t: 350000, type: 'HORDE', xy: [5007, 10471] }],
   })], { detail: true, cls: 'bph-s2' });
+  assert.equal((one.match(/bph-objmark/g) ?? []).length, 2, '巢虫只标一次');
   assert.match(one, /class="bph-min bph-s2"[^>]*><title>1 分钟/);
   assert.match(one, /bph-killmark[^>]*><title>2:30 击杀/);
   assert.match(one, /bph-deathmark[^>]*>✖<title>6:40 阵亡/);

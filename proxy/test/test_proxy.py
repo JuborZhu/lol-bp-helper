@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -90,6 +91,25 @@ class HttpTest(unittest.TestCase):
         for q in ['champ=../x&lane=top&vslane=jungle', 'champ=garen&lane=mid&vslane=jungle',
                   'champ=garen&lane=top&vslane=jungle&tier=gold']:
             self.assertEqual(self.get(f'/counters?{q}')[0], 400, q)
+
+
+class NoDataFetcher(proxy.Fetcher):
+    def get(self, champ, lane, vslane, tier):
+        raise proxy.NoData('no rows')
+
+
+class NoDataHttpTest(unittest.TestCase):
+    def test_no_data_is_404_not_502(self):
+        with tempfile.TemporaryDirectory() as d:
+            server = proxy.Server(NoDataFetcher(d), 47396)
+            server.start()
+            try:
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    urllib.request.urlopen('http://127.0.0.1:47396/counters?champ=camille&lane=middle&vslane=top', timeout=5)
+                self.assertEqual(cm.exception.code, 404)
+                self.assertEqual(json.loads(cm.exception.read()), {'error': 'no data'})
+            finally:
+                server.stop()
 
 
 class CacheTest(unittest.TestCase):
