@@ -8,7 +8,7 @@
 
 ## 下载安装
 
-1. 到 [Releases](https://github.com/ZOOKDOKD/lol-bp-helper/releases/latest) 下载 `BP助手.exe`，双击运行。
+1. 到 [Releases](https://github.com/JuborZhu/lol-bp-helper/releases/latest) 下载 `BP-Helper-JuborZhu-版本号.exe`（即 BP助手.exe），双击运行。
    - Windows 提示"已保护你的电脑"：点「更多信息」→「仍要运行」。
    - 杀毒软件（360 / 火绒等）拦截：选「允许」或「信任」。它会修改英雄联盟客户端的启动项来加载插件，容易被误报。
 2. 电脑上没有 [Pengu Loader](https://github.com/PenguLoader/PenguLoader) 时会自动安装，Windows 弹窗问"是否允许修改设备"时点「是」。
