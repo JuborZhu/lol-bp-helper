@@ -400,7 +400,9 @@ function bindEvents() {
       render();
       refresh();
     } else if (act === 'route-mine' || act === 'route-bench') {
-      s[act === 'route-mine' ? 'routeMine' : 'routeBench'] = Number(t.value) || 0;
+      // 蓝色方、红色方各自选哪一局
+      const k = act === 'route-mine' ? 'routeMine' : 'routeBench';
+      s[k] = { ...(typeof s[k] === 'object' ? s[k] : {}), [t.dataset.side]: Number(t.value) || 0 };
       t.blur();
       render();
     } else if (act === 'self-report') {

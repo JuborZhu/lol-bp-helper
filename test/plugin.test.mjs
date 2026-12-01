@@ -7,6 +7,7 @@ import {
   findChampion, mergePool, renderBody, analyze, getChampionIndex, lolaKey, DEFAULT_POOL, POSITIONS,
   positionCandidates, mergeSynergies, mapZone, junglePathGame, summarizeJungle, laneGame, summarizeLane,
   parseMatchList, gamePlayers, scoutGame, fetchMatchHistory,
+  campAt, campName, startOf, summarizeJungleSide, summarizeJungleBySide,
 } from '../index.js';
 
 const offline = process.env.BPH_OFFLINE === '1';
@@ -286,6 +287,59 @@ test('junglePathGame：开野方向、入侵、游走、抓人、第一个资源
   assert.equal(inv.firstObj, null);
 });
 
+test('campAt：最近的野怪营地，分自家 / 对面，河道算河蟹', () => {
+  assert.deepEqual(campAt({ x: 3800, y: 7950 }, 100), { camp: 'blueBuff', own: true });
+  assert.deepEqual(campAt({ x: 7900, y: 4100 }, 100), { camp: 'redBuff', own: true });
+  assert.deepEqual(campAt({ x: 7100, y: 10850 }, 200), { camp: 'redBuff', own: true }); // 红色方自己的红buff
+  assert.deepEqual(campAt({ x: 7100, y: 10850 }, 100), { camp: 'redBuff', own: false }); // 蓝色方打野去了对面红buff
+  assert.deepEqual(campAt({ x: 10450, y: 5200 }, 100), { camp: 'scuttle', own: true });
+  assert.equal(campAt({ x: 1000, y: 1000 }, 100), null);
+  assert.equal(campAt(null, 100), null);
+  assert.equal(campName('enemy:redBuff'), '入侵对面红buff');
+  assert.equal(campName('krugs'), '石甲虫');
+  assert.deepEqual(['raptors', 'krugs', 'gromp', 'enemy:redBuff', 'scuttle', null].map(startOf), ['red', 'red', 'blue', 'invade', 'river', null]);
+});
+
+test('junglePathGame：起手营地（1 分钟的位置）、1~5 分钟经过的营地、0~8 分钟路线', () => {
+  // 蓝色方打野：1 分钟在红buff，2 分钟锋喙鸟，3 分钟还在锋喙鸟，4 分钟暗影狼
+  const tl = mkTimeline({ 1: { 2: { x: 7800, y: 4200 } }, 2: { 2: { x: 7000, y: 5450 } }, 3: { 2: { x: 7050, y: 5400 } }, 4: { 2: { x: 3800, y: 6500 } } });
+  const g = junglePathGame(tl, 2, 100);
+  assert.equal(g.team, 100);
+  assert.equal(g.firstCamp, 'redBuff');
+  assert.deepEqual(g.camps, ['redBuff', 'raptors', 'wolves']);
+  assert.equal(g.path.length, 9);
+  assert.deepEqual(g.path[1], [7800, 4200]);
+  assert.equal(g.path[5], null);
+  // 1 分钟没有位置时看 2 分钟；1 分钟就在对面野区 = 入侵
+  assert.equal(junglePathGame(mkTimeline({ 2: { 2: { x: 3850, y: 7900 } } }), 2, 100).firstCamp, 'blueBuff');
+  assert.equal(junglePathGame(mkTimeline({ 1: { 7: { x: 7800, y: 4150 } } }), 7, 200).firstCamp, 'enemy:redBuff');
+});
+
+test('summarizeJungleSide / BySide：起手分布、最常见路线、最典型的一局，蓝红分开', () => {
+  const g = (team, firstCamp, camps, path) => ({ team, firstCamp, camps, path, start: 'top', invade: false, roam: { top: 0, mid: 0, bot: 0 }, ganks: [], earlyDeaths: 0, firstObj: null });
+  const line = (x0) => [null, ...Array.from({ length: 8 }, (_, m) => [x0 + m * 100, 5000])];
+  const blue = [
+    g(100, 'redBuff', ['redBuff', 'raptors', 'wolves'], line(1000)),
+    g(100, 'redBuff', ['redBuff', 'raptors', 'wolves'], line(1100)),
+    g(100, 'redBuff', ['redBuff', 'krugs'], line(1200)),
+    g(100, 'blueBuff', ['blueBuff', 'gromp'], line(6000)), // 离群的一局
+  ];
+  const red = [g(200, 'blueBuff', ['blueBuff', 'gromp', 'wolves'], line(9000))];
+  const s = summarizeJungleSide(blue);
+  assert.equal(s.n, 4);
+  assert.deepEqual(s.firstCamps.map((c) => [c.camp, c.n]), [['redBuff', 3], ['blueBuff', 1]]);
+  near(s.firstCamps[0].share, 0.75);
+  assert.deepEqual(s.route, { camps: ['redBuff', 'raptors', 'wolves'], n: 2, share: 0.5 });
+  assert.deepEqual(s.starts.map((x) => [x.start, x.n]), [['red', 3], ['blue', 1]]);
+  assert.equal(s.typical, blue[1].path, '典型路线是和其他各局最接近的那局');
+  assert.equal(s.paths.length, 4);
+  const both = summarizeJungleBySide([...blue, ...red]);
+  assert.equal(both.blue.n, 4);
+  assert.equal(both.red.n, 1);
+  assert.equal(both.red.firstCamps[0].camp, 'blueBuff');
+  assert.equal(summarizeJungleBySide(blue).red, null);
+});
+
 test('summarizeJungle：开野比例、前期去各路的倾向、资源偏好', () => {
   const mk = (start, ganks, roam, obj) => ({ start, invade: false, roam, ganks, earlyDeaths: 0, firstObj: obj });
   const s = summarizeJungle([
@@ -452,6 +506,11 @@ test('scoutGame：用客户端接口分析对面 5 人，单人失败不影响�
   const [top, jg, mid] = s.players;
   assert.equal(jg.pos, 'jungle');
   assert.equal(jg.jungle.n, 4);
+  // 我在 teamOne（蓝色方），对面是红色方；他的 4 局都在红色方，3 局起手在红色方自己的蓝buff
+  assert.equal(s.enemySide, 'red');
+  assert.equal(jg.jungleSides.blue, null);
+  assert.equal(jg.jungleSides.red.n, 4);
+  assert.deepEqual(jg.jungleSides.red.firstCamps.map((c) => [c.camp, c.n]), [['blueBuff', 3], ['redBuff', 1]]);
   near(jg.jungle.startTop, 1 / 4);
   assert.equal(jg.jungle.lanes.bot, 3);
   assert.equal(mid.status, 'error');
@@ -468,7 +527,10 @@ test('scoutGame：用客户端接口分析对面 5 人，单人失败不影响�
   const idx = { version: '1', byId: { 254: { id: 254, alias: 'Vi', name: '<蔚>', title: 't', img: 'Vi.png' } } };
   const html = renderBody({ tab: 'scout', idx, scout: s });
   assert.match(html, /对面打野/);
-  assert.match(html, /下半区/);
+  assert.ok(!html.includes('下半区'), '分了红蓝方就不再显示两边混在一起的上下半区');
+  assert.match(html, /分红蓝方看/);
+  assert.match(html, /红色方[\s\S]*本局他在这边[\s\S]*起手：<b>蓝开<\/b> 75% · <b>红开<\/b> 25%[\s\S]*蓝buff附近 3 局[\s\S]*蓝色方/);
+  assert.match(html, /最近没有在蓝色方打野的对局/);
   assert.match(html, /你的对线/);
   assert.match(html, /分析失败/);
   assert.ok(html.includes('&lt;蔚&gt;') && !html.includes('<蔚>'));

@@ -6,7 +6,7 @@ import {
   deathProfile, groupStats, streakStats, winLossSplit, matchupRecord, itemFreq, keystoneFreq, practiceRecs,
   selfInsights, setEnemyPos, niceTicks, lineChart, renderSelf, renderBody, selfSelection, storeKey, analyze,
   getChampionIndex, mergePool, DEFAULT_POOL, HISTORY_GAMES, gameReport, reportGame,
-  GOAL_METRICS, goalMet, goalText, goalProgress, suggestGoals, routeMap, SUMMARY_VERSION, classifyDeath, deathReview,
+  GOAL_METRICS, goalMet, goalText, goalProgress, suggestGoals, routeMap, SUMMARY_VERSION, classifyDeath, deathReview, jungleOf,
 } from '../index.js';
 
 const offline = process.env.BPH_OFFLINE === '1';
@@ -648,22 +648,30 @@ test('routeMap：叠加多局 / 单局细节，红色方翻转成蓝色方视角
   assert.equal(routeMap([g(4, 100, null)]).includes('<path'), false);
 });
 
-test('renderSelf：打野英雄显示路线图（你 / 本服高分），可选单局', () => {
-  const route = { path: [null, [3800, 7900], [7700, 4100], [9000, 1200]], early: [], objs: [] };
-  const withRoute = (x) => ({ ...x, route });
+test('renderSelf：打野路线分红蓝方，各有对比表和路线图（你 / 本服高分），可选单局', () => {
+  const j = { start: 'top', invade: false, roam: { top: 1, mid: 0, bot: 1 }, ganks: [{ t: 200000, zone: 'bot' }], earlyDeaths: 0, firstObj: null };
+  // 蓝色方：1 分钟在蓝buff（蓝开）；红色方：1 分钟在红色方自己的红buff（红开）
+  const blueRoute = { path: [null, [3800, 7950], [3800, 6500], [8400, 2750], [9000, 1300], [9000, 1200]], early: [], objs: [] };
+  const redRoute = { path: [null, [7101, 10850], [7852, 9471], [6317, 12100], [5000, 13400], [5000, 13500]], early: [], objs: [] };
   const v = selfView({ champ: 64 });
-  v.history.games = v.history.games.map((x) => (x.pos === 'jungle' ? withRoute(x) : x));
-  const benchGames = [1, 2].map((i) => withRoute(mkSummary(i + 50, { champ: 64, pos: 'jungle', opp: 254 })));
+  v.history.games = v.history.games.map((x) => (x.pos !== 'jungle' ? x
+    : x.id === 12 ? { ...x, team: 200, jungle: j, route: redRoute } : { ...x, team: 100, jungle: j, route: blueRoute }));
+  const benchGames = [1, 2].map((i) => ({ ...mkSummary(i + 50, { champ: 64, pos: 'jungle', opp: 254 }), team: 200, jungle: j, route: redRoute }));
   const html = renderSelf({ ...v, bench: { '64_jungle': { at: 1, players: 9, games: benchGames } } }, IDX);
-  assert.match(html, /bph-maps/);
-  assert.match(html, /data-act="route-mine"/);
-  assert.match(html, /data-act="route-bench"/);
-  assert.match(html, /叠加最近 3 局/);
-  const single = renderSelf({ ...v, routeMine: 11 }, IDX);
+  const jungle = html.slice(html.indexOf('打野路线'));
+  assert.match(jungle, /蓝色方[\s\S]*红色方/);
+  assert.match(jungle, /起手<\/td><td>蓝开 100%<\/td><td>—<\/td>/); // 蓝色方：你 2 局都蓝开，本服高分没有蓝色方的对局
+  assert.match(jungle, /起手<\/td><td>红开 100%<\/td><td>红开 100%<\/td>/);
+  assert.match(jungle, /data-act="route-mine" data-side="blue"/);
+  assert.match(jungle, /data-act="route-bench" data-side="red"/);
+  assert.match(jungle, /本服高分<\/div><div class="bph-dim">没有在蓝色方的对局/);
+  assert.match(jungle, /bph-route-ghost/); // 蓝色方你有 2 局：典型一局 + 1 条淡线
+  assert.match(jungle, /最典型的一局 \+ 其他 1 局/);
+  // 选了蓝色方的某一局：只画那一局
+  const single = renderSelf({ ...v, routeMine: { blue: 11 } }, IDX);
   assert.match(single, /<option value="11" selected>/);
-  assert.match(single, /bph-min bph-s1/);
-  // 旧格式的对局没有位置数据：提示同步
-  assert.match(renderSelf(selfView({ champ: 64 }), IDX), /还没有带位置数据的打野对局/);
+  // 旧格式的对局（有打野摘要但没有位置数据）：提示同步，不说"没有对局"
+  assert.match(renderSelf(selfView({ champ: 64 }), IDX), /这几局没有位置数据/);
 });
 
 // ───── 死亡复盘 ─────
@@ -728,4 +736,17 @@ test('renderSelf：死亡复盘一节、回放按钮、回放询问 / 进度 / �
   assert.match(bar({ gameId: 1, status: 'done' }, { status: 'timeout', t: 432 }), /没能自动跳转[\s\S]*6:57/);
   assert.match(bar({ gameId: 1, status: 'done' }, null, { ...req, seek: false }), /把进度拖到 <b>6:57<\/b>/);
   assert.ok(!bar({ gameId: 2, status: 'done' }).includes('回放已'), '别的局的回放状态不显示');
+});
+
+test('jungleOf：旧摘要（没有起手 / 路线字段）用每分钟位置和红蓝方补上；新摘要原样返回', () => {
+  const old = { team: 200, jungle: { start: 'top', invade: false }, route: { path: [null, [7101, 10850], [7852, 9471], null, [6317, 12100]] } };
+  const j = jungleOf(old);
+  assert.equal(j.team, 200);
+  assert.equal(j.firstCamp, 'redBuff');
+  assert.deepEqual(j.camps, ['redBuff', 'raptors', 'krugs']);
+  assert.equal(j.path.length, 5);
+  assert.equal(j.start, 'top');
+  const fresh = { team: 100, jungle: { team: 100, firstCamp: 'blueBuff', camps: ['blueBuff'], path: [null] } };
+  assert.equal(jungleOf(fresh), fresh.jungle);
+  assert.equal(jungleOf({ jungle: null }), null);
 });

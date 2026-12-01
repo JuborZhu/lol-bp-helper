@@ -14,7 +14,7 @@
  */
 
 const PLUGIN = 'bp-helper';
-const VERSION = '2.2.1';
+const VERSION = '2.3';
 const OPGG = 'https://lol-api-champion.op.gg/api/global/champions';
 const DDRAGON = 'https://ddragon.leagueoflegends.com';
 const CACHE_PREFIX = `${PLUGIN}:cache:`;
@@ -759,6 +759,44 @@ function posAt(tl, pid, minute) {
   return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null;
 }
 
+// 野怪营地坐标（召唤师峡谷，单位与时间线位置一致）。红色方的营地和蓝色方的中心对称。
+const CAMPS = {
+  100: { blueBuff: [3872, 7900], gromp: [2288, 8448], wolves: [3800, 6500], raptors: [7000, 5400], redBuff: [7862, 4111], krugs: [8400, 2700] },
+  200: { blueBuff: [10931, 6990], gromp: [12703, 6443], wolves: [11008, 8387], raptors: [7852, 9471], redBuff: [7101, 10900], krugs: [6317, 12146] },
+};
+const SCUTTLES = [[4400, 9600], [10500, 5170]];
+export const CAMP_LABEL = { blueBuff: '蓝buff', gromp: '魔沼蛙', wolves: '暗影狼', raptors: '锋喙鸟', redBuff: '红buff', krugs: '石甲虫', scuttle: '河蟹' };
+const CAMP_RANGE = 1500;
+// 红开 / 蓝开：红buff、锋喙鸟、石甲虫在红buff 这一侧；蓝buff、魔沼蛙、暗影狼在蓝buff 这一侧
+// （1 分钟时打野常站在红buff 和锋喙鸟之间，具体营地容易差一格，按哪一侧统计更可靠）
+const CAMP_SIDE = { redBuff: 'red', raptors: 'red', krugs: 'red', blueBuff: 'blue', gromp: 'blue', wolves: 'blue' };
+export const START_LABEL = { red: '红开', blue: '蓝开', invade: '入侵对面野区', river: '河道 / 河蟹' };
+/** 起手营地键 → 红开 / 蓝开 / 入侵 / 河道。 */
+export const startOf = (key) => (!key ? null : key.startsWith('enemy:') ? 'invade' : key === 'scuttle' ? 'river' : CAMP_SIDE[key] ?? null);
+
+/**
+ * 位置 → 最近的野怪营地（1500 码以内）：{ camp, own }，own = 是不是自家野区的；
+ * 都不近但在河道里算河蟹；否则 null。
+ */
+export function campAt(p, teamId) {
+  if (!p) return null;
+  const enemy = teamId === 200 ? 100 : 200;
+  let best = null;
+  for (const [team, own] of [[teamId, true], [enemy, false]]) {
+    for (const [camp, [x, y]] of Object.entries(CAMPS[team] ?? {})) {
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < CAMP_RANGE && (!best || d < best.d)) best = { camp, own, d };
+    }
+  }
+  if (best) return { camp: best.camp, own: best.own };
+  if (SCUTTLES.some(([x, y]) => Math.hypot(p.x - x, p.y - y) < CAMP_RANGE)) return { camp: 'scuttle', own: true };
+  return null;
+}
+
+const campKey = (c) => (c ? (c.own ? c.camp : `enemy:${c.camp}`) : null);
+/** 营地键 → 中文："enemy:redBuff" = 入侵对面红buff。 */
+export const campName = (key) => (key?.startsWith('enemy:') ? `入侵对面${CAMP_LABEL[key.slice(6)]}` : CAMP_LABEL[key] ?? key ?? '');
+
 /** 一局打野的前期路线（时间线每分钟一个位置点）。 */
 export function junglePathGame(tl, pid, teamId) {
   const first = posAt(tl, pid, 2) ?? posAt(tl, pid, 3);
@@ -778,14 +816,79 @@ export function junglePathGame(tl, pid, teamId) {
     .map((e) => ({ t: e.timestamp, zone: e.position ? mapZone(e.position) : '' }));
   const obj = (tl?.frames ?? []).flatMap((f) => f.events ?? []).find((e) => e.type === 'ELITE_MONSTER_KILL'
     && (e.killerTeamId ?? (e.killerId > 0 ? (e.killerId <= 5 ? 100 : 200) : 0)) === teamId);
+  // 野怪 1:30 刷新，1 分钟时打野一般就站在起手的营地旁边；1 分钟没位置就看 2 分钟
+  const firstCamp = campKey(campAt(posAt(tl, pid, 1), teamId) ?? campAt(posAt(tl, pid, 2), teamId));
+  // 大致路线：1~5 分钟每分钟在哪个营地（连续相同的只记一次）
+  const camps = [];
+  for (let m = 1; m <= 5; m++) {
+    const k = campKey(campAt(posAt(tl, pid, m), teamId));
+    if (k && camps[camps.length - 1] !== k) camps.push(k);
+  }
+  const xy = (p) => (p ? [Math.round(p.x), Math.round(p.y)] : null);
   return {
+    team: teamId,
     start: first ? (first.y > first.x ? 'top' : 'bot') : null, // 上半区 = 靠上路一侧
     invade,
     roam,
     ganks,
     earlyDeaths: early.filter((e) => e.victimId === pid).length,
     firstObj: obj ? { type: obj.monsterType, t: obj.timestamp } : null,
+    firstCamp,
+    camps,
+    path: Array.from({ length: 9 }, (_, m) => xy(posAt(tl, pid, m))), // 0~8 分钟
   };
+}
+
+/** 两条路线（每分钟一个点）的平均距离；共同的点少于 4 个返回 Infinity。 */
+function pathDistance(a, b) {
+  let sum = 0;
+  let n = 0;
+  for (let m = 1; m < Math.min(a.length, b.length); m++) {
+    if (a[m] && b[m]) {
+      sum += Math.hypot(a[m][0] - b[m][0], a[m][1] - b[m][1]);
+      n++;
+    }
+  }
+  return n >= 4 ? sum / n : Infinity;
+}
+
+/**
+ * 某一方（蓝 / 红）的打野习惯：在 summarizeJungle 的基础上加
+ *   firstCamps：起手营地分布 [{ camp, n, share }]
+ *   route：最常见的前 3 个营地顺序 { camps, n, share }
+ *   typical：最有代表性的一局路线（和其他各局路线平均距离最小的那局），paths：每局的路线（画图用）
+ */
+export function summarizeJungleSide(games) {
+  const base = summarizeJungle(games);
+  if (!base) return null;
+  const count = (keys) => {
+    const m = new Map();
+    for (const k of keys) if (k) m.set(k, (m.get(k) ?? 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  };
+  const withCamp = games.filter((g) => g.firstCamp);
+  const firstCamps = count(withCamp.map((g) => g.firstCamp)).map(([camp, n]) => ({ camp, n, share: n / withCamp.length }));
+  const starts = count(withCamp.map((g) => startOf(g.firstCamp))).map(([start, n]) => ({ start, n, share: n / withCamp.length }));
+  const routes = count(games.filter((g) => g.camps?.length >= 2).map((g) => g.camps.slice(0, 3).join('>')));
+  const routeN = games.filter((g) => g.camps?.length >= 2).length;
+  const route = routes.length ? { camps: routes[0][0].split('>'), n: routes[0][1], share: routes[0][1] / routeN } : null;
+  const paths = games.map((g) => g.path).filter((p) => p && p.filter(Boolean).length >= 5);
+  let typical = null;
+  let best = Infinity;
+  for (const p of paths) {
+    const d = paths.reduce((s, q) => (q === p ? s : s + Math.min(pathDistance(p, q), 20000)), 0);
+    if (d < best) {
+      best = d;
+      typical = p;
+    }
+  }
+  return { ...base, firstCamps, starts, route, typical, paths };
+}
+
+/** 按这名打野在蓝色方（100）/ 红色方（200）分开统计。 */
+export function summarizeJungleBySide(games) {
+  const side = (team) => summarizeJungleSide(games.filter((g) => g.team === team));
+  return { blue: side(100), red: side(200) };
 }
 
 /** 多局打野路线汇总；target 为前期去各路的倾向（参与击杀记 2 分，3~7 分钟出现在该路记 1 分）。 */
@@ -972,7 +1075,9 @@ async function scoutPlayer(p, fetchJson) {
     lane: summarizeLane(ok.map(([g, tl]) => laneGame(tl, g.pid))),
   });
   if (p.pos === 'jungle') {
-    res.jungle = summarizeJungle(ok.filter(([g]) => g.pos === 'jungle').map(([g, tl]) => junglePathGame(tl, g.pid, g.teamId)));
+    const jg = ok.filter(([g]) => g.pos === 'jungle').map(([g, tl]) => junglePathGame(tl, g.pid, g.teamId));
+    res.jungle = summarizeJungle(jg);
+    res.jungleSides = summarizeJungleBySide(jg);
   }
   if (!ok.length) res.note = '拿不到对局时间线，只有胜率等基础数据';
   return res;
@@ -984,11 +1089,14 @@ async function scoutPlayer(p, fetchJson) {
  */
 export async function scoutGame(gf, { myPuuid, roles = {}, fetchJson, onUpdate = () => {} }) {
   const gd = gf?.gameData ?? {};
-  const scout = { gameId: gd.gameId ?? 0, status: 'loading', error: '', myPos: '', players: [] };
+  const scout = { gameId: gd.gameId ?? 0, status: 'loading', error: '', myPos: '', enemySide: '', players: [] };
   const mapId = gf?.map?.id ?? gd.queue?.mapId;
   if (mapId && mapId !== 11) return { ...scout, status: 'skip', error: '只分析召唤师峡谷的对局' };
   const { allies, enemies } = gamePlayers(gf, myPuuid, roles);
   scout.myPos = allies.find((p) => p.puuid === myPuuid)?.pos ?? '';
+  // teamOne 是蓝色方（100）、teamTwo 是红色方（200）
+  const mineOne = (gd.teamOne ?? []).some((p) => p.puuid === myPuuid);
+  scout.enemySide = mineOne ? 'red' : (gd.teamTwo ?? []).some((p) => p.puuid === myPuuid) ? 'blue' : '';
   enemies.sort((a, b) => POSITIONS.indexOf(a.pos) - POSITIONS.indexOf(b.pos));
   scout.players = enemies.map((p) => ({ name: p.name, championId: p.championId, pos: p.pos, status: 'loading' }));
   const snap = () => JSON.parse(JSON.stringify(scout));
@@ -1995,13 +2103,54 @@ function scoutStatus(p) {
   return p.note ? `<div class="bph-warn">${esc(p.note)}</div>` : '';
 }
 
-function renderJungler(idx, p, myZone) {
+const SIDE_LABEL = { blue: '蓝色方', red: '红色方' };
+
+/** 对面打野在某一方的习惯：起手营地、常见路线、常去哪路，加一张"他最典型的一局"路线图（其他各局淡线垫底）。 */
+function renderJungleSide(idx, side, s, here) {
+  const team = side === 'blue' ? 100 : 200;
+  const cls = side === 'blue' ? 'bph-s1' : 'bph-s2';
+  const head = `<div class="bph-side-head"><i class="bph-key ${cls}"></i><b>${SIDE_LABEL[side]}</b>${s ? ` <span class="bph-dim">${s.n} 局</span>` : ''}
+    ${here ? '<span class="bph-tag">本局他在这边</span>' : ''}</div>`;
+  if (!s) return `<div class="bph-map">${head}<div class="bph-dim">最近没有在${SIDE_LABEL[side]}打野的对局</div></div>`;
+  const rows = [];
+  rows.push(`起手：${s.starts.map((x) => `<b>${START_LABEL[x.start]}</b> ${pct0(x.share)}`).join(' · ') || '—'}`);
+  if (s.firstCamps.length) {
+    rows.push(`<span class="bph-dim">1 分钟时在：${s.firstCamps.slice(0, 3).map((c) => `${esc(campName(c.camp))}附近 ${c.n} 局`).join(' · ')}</span>`);
+  }
+  if (s.route?.n >= 2) rows.push(`常见路线：${s.route.camps.map((c) => esc(campName(c))).join(' → ')} <span class="bph-dim">（${s.route.n} 局）</span>`);
+  if (s.target) {
+    const top = LANE_ZONES.slice().sort((a, b) => s.target[b] - s.target[a])[0];
+    rows.push(`前期最常去：<b>${ZONE_LABEL[top]}</b> ${pct0(s.target[top])}`);
+  }
+  rows.push(s.firstGankAvg != null ? `第一次抓到人：<b>${clock(s.firstGankAvg)}</b>（${pct0(s.gankGames)} 的对局）` : '前 8 分钟很少抓到人');
+  const objs = Object.entries(s.objs).sort((a, b) => b[1] - a[1]);
+  if (objs.length) rows.push(`先拿：${objs.slice(0, 2).map(([k, v]) => `${OBJ_LABEL[k] ?? k} ${v} 局`).join(' · ')}`);
+  const map = s.typical
+    ? routeMap([{ team, route: { path: s.typical, early: [], objs: [] } }], {
+      version: idx.version, mirror: false, detail: true, cls,
+      faint: s.paths.filter((x) => x !== s.typical).map((path) => ({ team, route: { path } })),
+    })
+    : '';
+  return `<div class="bph-map">${head}${rows.map((r) => `<div class="bph-sub2 bph-side-row">${r}</div>`).join('')}${map}</div>`;
+}
+
+function renderJungleSides(idx, p, enemySide) {
+  const sides = p.jungleSides;
+  if (!sides || (!sides.blue && !sides.red)) return '';
+  const order = enemySide === 'red' ? ['red', 'blue'] : ['blue', 'red'];
+  return `<div class="bph-h2">分红蓝方看</div><div class="bph-maps">${order.map((side) => renderJungleSide(idx, side, sides[side], side === enemySide)).join('')}</div>
+    <div class="bph-sub2">路线图：粗线是他在这一方最典型的一局（和其他各局最接近的那局，数字是分钟），淡线是其他各局；
+    按真实地图方向画，没有翻转。起手 = 1 分钟时站在哪个野怪旁边（野怪 1:30 刷新）。</div>`;
+}
+
+function renderJungler(idx, p, myZone, enemySide = '') {
   let html = `<div class="bph-h">${scoutHeader(idx, p, '对面打野')}</div>${scoutStatus(p)}`;
   const j = p.jungle;
   if (p.status !== 'done') return html;
   if (!j) return `${html}<div class="bph-dim">最近没有可分析的打野对局。</div>`;
   const rows = [];
-  if (j.startTop != null) {
+  const bySide = p.jungleSides && (p.jungleSides.blue || p.jungleSides.red);
+  if (j.startTop != null && !bySide) {
     const top = j.startTop >= 0.5;
     rows.push(`开野：<b>${top ? '上半区' : '下半区'}</b> ${pct0(top ? j.startTop : 1 - j.startTop)}
       <span class="bph-dim">（上半区 = 靠上路一侧，${j.sidedN} 局）</span>`);
@@ -2028,6 +2177,7 @@ function renderJungler(idx, p, myZone) {
     rows.push(`<span class="bph-warn">你这一路（${ZONE_LABEL[myZone]}）是他前期最常去的，注意视野，开局别压太深。</span>`);
   }
   html += rows.map((r) => `<div class="bph-row">${r}</div>`).join('');
+  html += renderJungleSides(idx, p, enemySide);
   return `${html}<div class="bph-sub2">${scoutSample(p)}，分析了 ${j.n} 局打野时间线</div>`;
 }
 
@@ -2055,7 +2205,7 @@ function renderScout(scout, idx) {
   let html = `<div class="bph-row">对面最近的战绩${scout.status === 'loading' ? ' <span class="bph-dim">分析中…（约 20~60 秒）</span>' : ''}</div>`;
   const myZone = POS_ZONE[scout.myPos] ?? '';
   const jg = scout.players.filter((p) => p.pos === 'jungle');
-  for (const p of jg) html += renderJungler(idx, p, myZone);
+  for (const p of jg) html += renderJungler(idx, p, myZone, scout.enemySide);
   html += '<div class="bph-h">对线</div>';
   for (const p of scout.players.filter((x) => x.pos !== 'jungle')) {
     html += renderLaner(idx, p, myZone && POS_ZONE[p.pos] === myZone);
@@ -2249,11 +2399,16 @@ const MARK_LABEL = { kill: '击杀', assist: '助攻', death: '阵亡' };
  * mirror：红色方的对局沿反对角线翻转，统一成蓝色方视角：红色方基地翻到左下，上路还是上路、小龙坑还在下河道
  * （不能旋转 180°，那样上路会变成下路）。
  */
-export function routeMap(games, { version = '', mirror = true, detail = false, cls = 'bph-s1' } = {}) {
+export function routeMap(games, { version = '', mirror = true, detail = false, cls = 'bph-s1', faint = [] } = {}) {
   const flip = (g, p) => (mirror && g.team === 200 ? [MAP_UNITS - p[1], MAP_UNITS - p[0]] : p);
   const px = (p) => [(p[0] / MAP_UNITS) * MAP_PX, MAP_PX - (p[1] / MAP_UNITS) * MAP_PX].map((v) => Number(v.toFixed(1)));
   let svg = `<svg class="bph-minimap" viewBox="0 0 ${MAP_PX} ${MAP_PX}" role="img">`;
   if (version) svg += `<image href="${DDRAGON}/cdn/${esc(version)}/img/map/map11.png" x="0" y="0" width="${MAP_PX}" height="${MAP_PX}" opacity="0.55"/>`;
+  // 垫在下面的淡线（其他各局），不标点
+  for (const g of faint) {
+    const pts = (g.route?.path ?? []).map((p, m) => (p && m >= 1 && m <= ROUTE_MINUTES ? px(flip(g, p)) : null)).filter(Boolean);
+    if (pts.length > 1) svg += `<path class="bph-line ${cls} bph-route-ghost" d="${pts.map((p, i) => `${i ? 'L' : 'M'}${p[0]},${p[1]}`).join('')}"/>`;
+  }
   for (const g of games) {
     const pts = (g.route?.path ?? []).map((p, m) => (p && m >= 1 && m <= ROUTE_MINUTES ? { m, at: px(flip(g, p)) } : null)).filter(Boolean);
     if (!pts.length) continue;
@@ -2288,39 +2443,65 @@ export function routeMap(games, { version = '', mirror = true, detail = false, c
   return `${svg}</svg>`;
 }
 
-const routeOptions = (games, cur) => [`<option value="">叠加最近 ${Math.min(games.length, 10)} 局</option>`]
+/**
+ * 摘要里的打野路线。旧版摘要（v2.2 及以前同步的）没有 team / firstCamp / camps / path，
+ * 用摘要里每分钟的位置和红蓝方补上，算法和 junglePathGame 一样。
+ */
+export function jungleOf(g) {
+  const j = g?.jungle;
+  if (!j) return null;
+  const team = j.team ?? g.team;
+  if (j.firstCamp !== undefined && j.path) return j.team ? j : { ...j, team };
+  const path = j.path ?? (g.route?.path ?? []).slice(0, 9);
+  const at = (m) => (path[m] ? { x: path[m][0], y: path[m][1] } : null);
+  const camps = [];
+  for (let m = 1; m <= 5; m++) {
+    const k = campKey(campAt(at(m), team));
+    if (k && camps[camps.length - 1] !== k) camps.push(k);
+  }
+  return { ...j, team, path, firstCamp: campKey(campAt(at(1), team) ?? campAt(at(2), team)), camps };
+}
+
+/** 一批对局 → { pairs: [{ g, j }], sides: { blue, red } }（按这名打野在哪一方分开统计）。 */
+function jungleBySide(games) {
+  const pairs = games.map((g) => ({ g, j: jungleOf(g) })).filter((x) => x.j);
+  return { pairs, sides: summarizeJungleBySide(pairs.map((x) => x.j)) };
+}
+
+const routeOptions = (games, cur, first) => [`<option value="">${first}</option>`]
   .concat(games.map((g) => `<option value="${g.id}" ${g.id === cur ? 'selected' : ''}>${gameTime(g.t)} ${g.win ? '胜' : '负'} ${g.me ? `${g.me.k}/${g.me.d}/${g.me.a}` : ''}</option>`))
   .join('');
 
-function renderRouteMaps(s, idx, mine, bench) {
-  const withRoute = (list) => list.filter((g) => g.route?.path?.some(Boolean));
-  const a = withRoute(mine);
-  const b = bench ? withRoute(bench) : [];
-  if (!a.length && !b.length) {
-    return '<div class="bph-dim">还没有带位置数据的打野对局（新版本同步后的对局才有，点上面「同步战绩」）。</div>';
+/**
+ * 某一方的路线图：默认画最典型的一局（标分钟、击杀 / 阵亡、资源）+ 其他各局淡线；选了某一局就只画那一局。
+ * 按真实地图方向画（不翻转）。
+ */
+function sideMap(idx, { pack, side, cur, act, cls, title, empty }) {
+  const team = side === 'blue' ? 100 : 200;
+  const onSide = pack ? pack.pairs.filter((x) => x.j.team === team) : [];
+  const list = onSide.filter((x) => x.g.route?.path?.some(Boolean));
+  if (!list.length) {
+    const why = onSide.length ? '这几局没有位置数据（新版本同步后的对局才有，点「同步战绩」）' : empty;
+    return `<div class="bph-map"><div class="bph-sub2">${title}</div><div class="bph-dim">${why}</div></div>`;
   }
-  const side = (list, cur, act, cls, title, empty) => {
-    if (!list.length) return `<div class="bph-map"><div class="bph-sub2">${title}</div><div class="bph-dim">${empty}</div></div>`;
-    const one = list.find((g) => g.id === cur);
-    const shown = one ? [one] : list.slice(0, 10);
-    return `<div class="bph-map"><div class="bph-sub2">${title} <select data-act="${act}">${routeOptions(list, cur)}</select></div>
-      ${routeMap(shown, { version: idx.version, detail: !!one, cls })}</div>`;
-  };
-  return `<div class="bph-maps">
-    ${side(a, s.routeMine, 'route-mine', 'bph-s1', '你', '没有带位置数据的对局')}
-    ${bench ? side(b, s.routeBench, 'route-bench', 'bph-s2', '本服高分', '这批对局没有位置数据，点「重新查找」') : ''}
-  </div>
-  <div class="bph-foot">前 ${ROUTE_MINUTES} 分钟每分钟一个位置点（选单局时标出分钟数），红色方的对局已翻转成蓝色方视角（左下是自家基地，上路还是上路）。
-    ○ 击杀 · ● 助攻 · ✖ 阵亡 · ◆ 我方拿下的资源；鼠标停在标记上看时间。</div>`;
+  const one = list.find((x) => x.g.id === cur);
+  const typical = pack.sides[side]?.typical;
+  const main = one ?? list.find((x) => x.j.path === typical) ?? list[0];
+  const faint = one ? [] : list.filter((x) => x !== main).map((x) => x.g);
+  const select = `<select data-act="${act}" data-side="${side}">${routeOptions(list.map((x) => x.g), one?.g.id, `最典型的一局 + 其他 ${list.length - 1} 局`)}</select>`;
+  return `<div class="bph-map"><div class="bph-sub2">${title} ${select}</div>
+    ${routeMap([main.g], { version: idx.version, mirror: false, detail: true, cls, faint })}</div>`;
 }
 
-function renderJungleCompare(mine, bench) {
-  if (!mine && !bench) return '';
+function jungleSideTable(mine, bench) {
   const row = (label, f) => `<tr><td class="bph-dim">${label}</td><td>${mine ? f(mine) : '—'}</td>${bench !== undefined ? `<td>${bench ? f(bench) : '—'}</td>` : ''}</tr>`;
+  const starts = (j) => j.starts.map((x) => `${START_LABEL[x.start]} ${pct0(x.share)}`).join(' · ') || '—';
+  const route = (j) => (j.route?.n >= 2 ? `${j.route.camps.map(campName).join(' → ')}（${j.route.n} 局）` : '—');
   const target = (j) => (j.target ? LANE_ZONES.map((z) => `${ZONE_LABEL[z]} ${pct0(j.target[z])}`).join(' · ') : '—');
   const objs = (j) => Object.entries(j.objs).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${OBJ_LABEL[k] ?? k} ${pct0(v / j.n)}`).join(' · ') || '—';
   return `<table class="bph-table"><tr class="bph-dim"><td></td><td>你（${mine?.n ?? 0} 局）</td>${bench !== undefined ? `<td>本服高分（${bench?.n ?? 0} 局）</td>` : ''}</tr>
-    ${row('上半区开野', (j) => pct0(j.startTop))}
+    ${row('起手', starts)}
+    ${row('常见路线', route)}
     ${row('1~2 分钟入侵', (j) => pct0(j.invade))}
     ${row('前 8 分钟抓到人', (j) => pct0(j.gankGames))}
     ${row('第一次抓到人', (j) => (j.firstGankAvg != null ? clock(j.firstGankAvg) : '—'))}
@@ -2328,6 +2509,28 @@ function renderJungleCompare(mine, bench) {
     ${row('第一个资源', objs)}
     ${row('前 8 分钟被杀', (j) => pct0(j.earlyDeath))}
   </table>`;
+}
+
+/** 自我分析的打野路线：蓝色方、红色方分开，各有一张对比表和一对路线图（你 / 本服高分）。 */
+function renderJungleSelf(s, idx, mine, bench) {
+  const me = jungleBySide(mine);
+  const hi = bench ? jungleBySide(bench) : null;
+  if (!me.pairs.length && !hi?.pairs.length) return '<div class="bph-dim">最近没有可分析的打野对局。</div>';
+  let html = '';
+  for (const side of ['blue', 'red']) {
+    const a = me.sides[side];
+    const b = hi?.sides[side] ?? null;
+    if (!a && !b) continue;
+    html += `<div class="bph-side-head"><i class="bph-key ${side === 'blue' ? 'bph-s1' : 'bph-s2'}"></i><b>${SIDE_LABEL[side]}</b></div>
+      ${jungleSideTable(a, hi ? b : undefined)}
+      <div class="bph-maps">
+        ${sideMap(idx, { pack: me, side, cur: s.routeMine?.[side], act: 'route-mine', cls: 'bph-s1', title: '你', empty: `没有在${SIDE_LABEL[side]}的对局` })}
+        ${hi ? sideMap(idx, { pack: hi, side, cur: s.routeBench?.[side], act: 'route-bench', cls: 'bph-s2', title: '本服高分', empty: `没有在${SIDE_LABEL[side]}的对局` }) : ''}
+      </div>`;
+  }
+  return `${html}<div class="bph-foot">打野在红色方和蓝色方的开野路线一般不一样，所以分开比。起手 = 1 分钟时站在哪个野怪旁边（野怪 1:30 刷新）；
+    红开 = 红buff / 锋喙鸟 / 石甲虫这一侧，蓝开 = 蓝buff / 魔沼蛙 / 暗影狼这一侧。路线图按真实地图方向画，粗线是最典型的一局（标了分钟数），淡线是其他各局；
+    ○ 击杀 · ● 助攻 · ✖ 阵亡 · ◆ 我方拿下的资源。</div>`;
 }
 
 function renderDeaths(d) {
@@ -2724,8 +2927,7 @@ function renderChampDeep(s, idx, sel, { krData, kr, mine, bench, benchGames, myJ
       ${lineChart({ series: [{ label: '你', points: avgCurve(cg, 'cs') }, { label: '本服高分', points: avgCurve(benchGames, 'cs') }] })}`;
   }
   if (champPos === 'jungle') {
-    html += `<div class="bph-h2">打野路线</div>${renderJungleCompare(myJungle, bench ? benchJungle : undefined)}
-      ${renderRouteMaps(s, idx, cg, bench ? benchGames : null)}`;
+    html += `<div class="bph-h2">打野路线</div>${renderJungleSelf(s, idx, cg, bench ? benchGames : null)}`;
   }
   return `${html}<div class="bph-h2">死亡分析</div>${renderDeaths(deathProfile(cg))}`;
 }
@@ -2848,6 +3050,14 @@ export const CSS = `
 #bph-root .bph-map{flex:1;min-width:200px}
 #bph-root .bph-minimap{width:100%;max-width:260px;height:auto;display:block;background:#0a1428}
 #bph-root .bph-route-faint{opacity:.6;stroke-width:1.5}
+#bph-root .bph-route-ghost{opacity:.22;stroke-width:1.5}
+#bph-root .bph-side-head{margin:4px 0 2px}
+#bph-root .bph-maps .bph-map{display:flex;flex-direction:column}
+#bph-root .bph-maps .bph-map .bph-minimap{margin-top:auto;padding-top:4px}
+#bph-root i.bph-key{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:5px;border-radius:2px}
+#bph-root i.bph-key.bph-s1{background:#3987e5}
+#bph-root i.bph-key.bph-s2{background:#d95926}
+#bph-root .bph-side-row{color:#f0e6d2;margin:2px 0}
 #bph-root circle.bph-min{fill:#010a13;stroke-width:1.5}
 #bph-root circle.bph-min.bph-s1{stroke:#3987e5}
 #bph-root circle.bph-min.bph-s2{stroke:#d95926}
