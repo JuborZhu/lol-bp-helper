@@ -1,0 +1,93 @@
+[
+{
+"augmentID": 1001,
+"name_en": "ARAM_ImTheJuggernaut",
+"name_cn": "泰坦的坚决",
+"mode": "KIWI, KIWI_JADE",
+"level": "kPrismatic",
+"isPBE": 0,
+"isNew": 0,
+"desc": "在承受或造成伤害时获得层数。每@Stacks_Max@层，获得<scaleAF>适应之力</scaleAF>、<scaleArmor>护甲</scaleArmor>、<scaleMR>魔法抗性</scaleMR>、<attention>体型</attention>和<status>韧性</status>。",
+"tooltip": "在承受或造成伤害时获得层数。每层，获得适应之力、护甲、魔法抗性、体型和韧性。",
+"large_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/iamthejuggernaut_large.png",
+"small_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/iamthejuggernaut_small.png"
+},
+{
+"augmentID": 1048,
+"name_en": "ARAM_JeweledGauntlet",
+"name_cn": "珠光护手",
+"mode": "KIWI, KIWI_JADE",
+"level": "kPrismatic",
+"isPBE": 0,
+"isNew": 0,
+"desc": "你的技能可以造成暴击，造成@CritDamage*100@%总伤害。获得@CritChance*100@%暴击几率。获得额外@APToCritConversion@暴击几率。<br><br>已造成额外伤害的总和：@f2@",
+"tooltip": "你的技能可以造成暴击，造成总伤害。获得暴击几率。获得额外暴击几率。",
+"large_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/jeweledgauntlet_large.png",
+"small_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/jeweledgauntlet_small.png"
+},
+{
+"augmentID": 1060,
+"name_en": "ARAM_OceanSoul",
+"name_cn": "海洋龙魂",
+"mode": "KIWI",
+"level": "kSilver",
+"isPBE": 0,
+"isNew": 0,
+"desc": "获得【海洋龙魂】，在对敌方英雄造成伤害后提供高额的<healing>生命</healing>和<scaleMana>法力</scaleMana>回复。<br><br>已造成治疗效果的总和：@f2@",
+"tooltip": "获得【海洋龙魂】，在对敌方英雄造成伤害后提供高额的生命和法力回复。",
+"large_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/oceansoul_large.png",
+"small_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/oceansoul_small.png"
+},
+{
+"augmentID": 1134,
+"name_en": "ARAM_DrawYourSword",
+"name_cn": "亮出你的剑",
+"mode": "KIWI, KIWI_JADE",
+"level": "kPrismatic",
+"isPBE": 0,
+"isNew": 0,
+"desc": "变为近战状态，并且获得<physicalDamage>攻击力</physicalDamage>、<healing>生命值</healing>、<attackSpeed>攻击速度</attackSpeed>、<lifesteal>生命偷取</lifesteal>和<speed>移动速度</speed> (每个属性都基于舍弃的攻击距离而进一步提升)。",
+"tooltip": "变为近战状态，并且获得攻击力、生命值、攻击速度、生命偷取和移动速度 (每个属性都基于舍弃的攻击距离而进一步提升)。",
+"large_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/drawyoursword_large.png",
+"small_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/drawyoursword_small.png"
+},
+{
+"augmentID": 1996,
+"name_en": "ARAM_Upgrade_Sheen",
+"name_cn": "升级：耀光",
+"mode": "KIWI",
+"level": "kGold",
+"isPBE": 0,
+"isNew": 0,
+"desc": "你的<passive>【咒刃】</passive>效果造成额外<physicalDamage>目标最大生命值物理伤害</physicalDamage>并<healing>治疗</healing>你自身。此外，获得<gold>250金币</gold>。<br><br>已造成额外伤害：@f1@<br>已造成治疗效果：@f2@",
+"tooltip": "你的【咒刃】效果造成额外目标最大生命值物理伤害并治疗你自身。此外，获得250金币。",
+"large_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/upgradesheen_large.png",
+"small_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/upgradesheen_small.png"
+},
+{
+"augmentID": 2078,
+"name_en": "ChainReaction",
+"name_cn": "连锁反应",
+"mode": "KIWI, KIWI_JADE",
+"level": "kPrismatic",
+"isPBE": 0,
+"isNew": 0,
+"desc": "如果一个被【{{SpellName}}】技能<status>击退</status>的目标命中了另一个英雄，则二者都会被<status>击飞</status>并受到<magicDamage>伤害</magicDamage>。在与地形产生碰撞时，该<status>击飞</status>时长会延长并且他们会受到<magicDamage>额外伤害</magicDamage>。",
+"tooltip": "如果一个被【技能】击退的目标命中了另一个英雄，则二者都会被击飞并受到伤害。在与地形产生碰撞时，该击飞时长会延长并且他们会受到额外伤害。",
+"large_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/genericabilityaugmenticon_gold.png",
+"small_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/genericabilityaugmenticon_gold.png"
+},
+{
+"augmentID": 3123,
+"name_en": "JeweledBracelet",
+"name_cn": "珠光手镯",
+"mode": "KIWI",
+"level": "kGold",
+"isPBE": 0,
+"isNew": 1,
+"desc": "【{{SpellName}}】可产生<crit>暴击</crit>以造成@CritDamageTooltip@%额外伤害。<br><br>获得%i:scaleCrit%<crit>@CritChance@暴击几率</crit>。<br><br><rules>已对英雄造成的伤害：@f1.0@</rules>",
+"tooltip": "【技能】可以暴击。获得暴击几率。",
+"large_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/genericabilityaugmenticon_gold.png",
+"small_Icon": "https://game.gtimg.cn/images/lol/act/img/rune/genericabilityaugmenticon_gold.png"
+}
+]

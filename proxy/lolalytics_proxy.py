@@ -13,6 +13,12 @@ LoLalytics 网页不带 CORS 头，客户端里的 Pengu 插件无法直接读�
   POST /jobs      独立窗口给插件排队任务（{type, ...}，同类型只留最新一个）
   GET/POST /store?key=K   插件存 / 窗口读的 JSON（战绩摘要、本服高分对局等，存 DATA_DIR/store）
   GET  /kr?champ=ID[&region=KR]   OP.GG 韩服本英雄绝活：排行榜 + 前几名最近的对局（见 opgg.py）
+  GET  /mayhem/augments?champ=ID&slug=ezreal   海克斯大乱斗：该英雄各海克斯的国服胜率 / 腾讯分级（没有国服数据时用 OP.GG 评级），
+                  见 cn_data.py、mayhem.py
+  GET  /mayhem/heroes            海克斯大乱斗国服英雄胜率
+  GET  /mayhem/build?champ=ID    海克斯大乱斗国服出装（三件套、成装、鞋子、出门装、加点、配合好的队友、命运之武器）
+  海克斯大乱斗对局中（插件上报 game.mapId = 12）：后台循环截图识别海克斯三选一，在游戏上方显示推荐（见 mayhem.py），
+                  识别结果放在 GET /session 的 ingame 里给窗口
   GET/POST /replay-api    回放控制接口是否打开 / 打开它（game.cfg 里 EnableReplayApi=1，见 replay.py）；
                   回放任务（{type: 'replay', gameId, t, secs, seek}）带 seek 时，本服务等回放加载好后跳到 t 秒前
   GET/POST /settings  独立窗口的英雄池与数据分段（存 DATA_DIR/settings.json）
@@ -45,10 +51,12 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import cn_data
+import mayhem
 import opgg
 import replay
 
-VERSION = '2.3'
+VERSION = '2.4'
 HOST = '127.0.0.1'
 PORT = 47321
 # 打包成 exe（bp_helper_exe.py）给朋友用时：数据放 %LOCALAPPDATA%\bp-helper，页面与插件用 exe 自带的
@@ -61,7 +69,11 @@ SETTINGS_FILE = os.path.join(DATA_DIR, 'settings.json')
 APP_PROFILE = os.path.join(DATA_DIR, 'app-profile')
 STORE_DIR = os.path.join(DATA_DIR, 'store')
 OPGG_CACHE_DIR = os.path.join(DATA_DIR, 'opgg')
+MAYHEM_DIR = os.path.join(DATA_DIR, 'mayhem')
 APP_DIR = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+# 国服统计：打包时放进 exe（build_exe.py），运行时不联网下载；自己用 Python 跑时先执行
+#   python proxy/cn_data.py fetch D:\cache\bp-helper\cn-data
+CN_DATA_DIR = os.path.join(APP_DIR, 'cn-data') if FROZEN else os.path.join(DATA_DIR, 'cn-data')
 PLUGIN_FILE = (os.path.join(APP_DIR, 'index.js') if FROZEN
                else r'D:\Programs\PenguLoader\plugins\bp-helper\index.js')
 _LOCAL = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
@@ -82,7 +94,7 @@ LANES = {'top', 'jungle', 'middle', 'bottom', 'support'}
 TIERS = {'emerald_plus', 'diamond_plus', 'master_plus', 'platinum_plus', 'all'}
 OPGG_REGIONS = {'KR', 'NA', 'EUW', 'EUNE', 'OCE', 'BR', 'LAN', 'LAS', 'JP', 'TR', 'RU', 'SG', 'TW', 'VN', 'ME'}
 STORE_KEY = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}')
-JOB_TYPES = {'history', 'bench', 'replay'}
+JOB_TYPES = {'history', 'bench', 'replay', 'itemset'}
 USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
               'Chrome/130.0 Safari/537.36 bp-helper/' + VERSION + ' (personal use)')
 
@@ -171,13 +183,16 @@ class Fetcher:
 class AppState:
     """插件上报的最新选人会话，以及独立窗口的开关状态。"""
 
-    def __init__(self, port, settings_file=SETTINGS_FILE, opener=None, seeker=None, cfg_finder=None):
+    def __init__(self, port, settings_file=SETTINGS_FILE, opener=None, seeker=None, cfg_finder=None, watcher=None):
         self.port = port
         self.settings_file = settings_file
         self.opener = opener or open_window
         self.lock = threading.Lock()
         self.session = None
         self.scout = None
+        self.aram = None  # 大乱斗：队友 / 对手实力（插件分析）
+        self.game = None  # 正在进行的对局 {gameId, mapId, queueId, mode, championId, alias}
+        self.watcher = watcher  # 大乱斗局内海克斯识别（mayhem.Watcher）
         self.plugin_at = 0.0
         self.page_at = 0.0
         self.opened_this_select = False
@@ -225,6 +240,8 @@ class AppState:
             was_in_select = self.session is not None
             self.session = session
             self.scout = payload.get('scout')
+            self.aram = payload.get('aram') if isinstance(payload.get('aram'), dict) else None
+            self.game = payload.get('game') if isinstance(payload.get('game'), dict) else None
             if isinstance(payload.get('me'), dict):
                 self.me = payload['me']
             if isinstance(payload.get('installDir'), str):
@@ -251,6 +268,8 @@ class AppState:
             log.info('champ select started (plugin v%s)', payload.get('version', '?'))
         elif session is None and was_in_select:
             log.info('champ select ended')
+        if self.watcher is not None:
+            self.watcher.update(self.game)
         if not os.path.exists(self.settings_file) and isinstance(payload.get('pool'), dict):
             self.save_settings({'pool': payload['pool'], 'tier': payload.get('tier') or 'emerald_plus'})
             log.info('settings seeded from plugin')
@@ -264,6 +283,9 @@ class AppState:
             return {
                 'session': self.session,
                 'scout': self.scout,
+                'aram': self.aram,
+                'game': self.game,
+                'ingame': self.watcher.status if self.watcher is not None else None,
                 'pluginAgo': round(now - self.plugin_at, 1) if self.plugin_at else None,
                 'me': self.me,
                 'jobs': dict(self.job_status),
@@ -311,10 +333,11 @@ def open_window(port):
 STATIC = {
     '/': ('app.html', 'text/html; charset=utf-8'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+    '/aram.js': ('aram.js', 'text/javascript; charset=utf-8'),
 }
 
 
-def make_handler(fetcher, state=None, plugin_file=PLUGIN_FILE, opgg_client=None, store_dir=STORE_DIR):
+def make_handler(fetcher, state=None, plugin_file=PLUGIN_FILE, opgg_client=None, store_dir=STORE_DIR, augment_source=None):
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code, obj):
             body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
@@ -407,6 +430,10 @@ def make_handler(fetcher, state=None, plugin_file=PLUGIN_FILE, opgg_client=None,
                     return self._send_file(os.path.join(APP_DIR, name), ctype)
             if url.path == '/kr':
                 return self._kr(url)
+            if url.path == '/mayhem/augments':
+                return self._augments(url)
+            if url.path in ('/mayhem/heroes', '/mayhem/build'):
+                return self._mayhem(url)
             if url.path != '/counters':
                 return self._send(404, {'error': 'not found'})
             q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
@@ -437,6 +464,38 @@ def make_handler(fetcher, state=None, plugin_file=PLUGIN_FILE, opgg_client=None,
                 log.warning('opgg failed %s: %s', self.path, e)
                 return self._send(502, {'error': str(e)})
 
+        def _augments(self, url):
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+            champ, slug = q.get('champ', ''), q.get('slug', '')
+            if augment_source is None or not re.fullmatch(r'\d{1,4}', champ) or not re.fullmatch(r'[a-z]{2,24}', slug):
+                return self._send(400, {'error': 'bad params'})
+            try:
+                return self._send(200, augment_source.get(int(champ), slug))
+            except (mayhem.NoAugments, LookupError) as e:
+                return self._send(404, {'error': str(e)})
+            except urllib.error.HTTPError as e:
+                log.warning('op.gg augments %s for %s', e.code, slug)
+                return self._send(502, {'error': f'OP.GG 返回 HTTP {e.code}'})
+            except Exception as e:  # noqa: BLE001
+                log.warning('augments failed %s: %s', self.path, e)
+                return self._send(502, {'error': str(e)})
+
+        def _mayhem(self, url):
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+            if not hasattr(augment_source, 'heroes'):
+                return self._send(404, {'error': '没有国服数据'})
+            try:
+                if url.path == '/mayhem/heroes':
+                    return self._send(200, augment_source.heroes())
+                if not re.fullmatch(r'\d{1,4}', q.get('champ', '')):
+                    return self._send(400, {'error': 'bad params'})
+                return self._send(200, augment_source.build(int(q['champ'])))
+            except LookupError as e:
+                return self._send(404, {'error': str(e)})
+            except Exception as e:  # noqa: BLE001
+                log.warning('mayhem %s failed: %s', self.path, e)
+                return self._send(502, {'error': str(e)})
+
         def log_message(self, fmt, *args):
             log.debug(fmt, *args)
 
@@ -457,19 +516,22 @@ def single_instance():
 
 
 class Server:
-    def __init__(self, fetcher, port, state=None, plugin_file=PLUGIN_FILE, opgg_client=None, store_dir=STORE_DIR):
+    def __init__(self, fetcher, port, state=None, plugin_file=PLUGIN_FILE, opgg_client=None, store_dir=STORE_DIR,
+                 augment_source=None):
         self.fetcher = fetcher
         self.port = port
         self.state = state
         self.plugin_file = plugin_file
         self.opgg_client = opgg_client
         self.store_dir = store_dir
+        self.augment_source = augment_source
         self.httpd = None
 
     def start(self):
         if self.httpd:
             return
-        handler = make_handler(self.fetcher, self.state, self.plugin_file, self.opgg_client, self.store_dir)
+        handler = make_handler(self.fetcher, self.state, self.plugin_file, self.opgg_client, self.store_dir,
+                               self.augment_source)
         self.httpd = ThreadingHTTPServer((HOST, self.port), handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         log.info('serving on %s:%d', HOST, self.port)
@@ -481,6 +543,17 @@ class Server:
         self.httpd.server_close()
         self.httpd = None
         log.info('stopped')
+
+
+def make_watcher(augments):
+    """大乱斗局内识别：Windows 才有（截图和 OCR 都用系统自带的）。"""
+    if os.name != 'nt':
+        return None
+    import ocr
+    import overlay
+    ocr.make_dpi_aware()
+    return mayhem.Watcher(augments, ocr.Capture(os.path.join(MAYHEM_DIR, 'shot.bmp')), ocr.WinOcr(), overlay.Overlay(),
+                          level=ocr.live_level, calib_file=os.path.join(MAYHEM_DIR, 'calibration.json'))
 
 
 def setup_logging(to_stderr):
@@ -503,6 +576,7 @@ def main():
     ap.add_argument('--settings', default=SETTINGS_FILE)
     ap.add_argument('--store', default=STORE_DIR, help='战绩摘要等数据的存放目录')
     ap.add_argument('--no-window', action='store_true', help='进入选人时不自动弹窗（调试用）')
+    ap.add_argument('--no-ingame', action='store_true', help='大乱斗对局里不截图识别海克斯（调试用）')
     args = ap.parse_args()
     setup_logging(to_stderr=bool(args.serve or args.once))
     fetcher = Fetcher(args.cache_dir)
@@ -514,8 +588,13 @@ def main():
         return
 
     opener = (lambda port: log.info('window open suppressed (--no-window)')) if args.no_window else None
-    state = AppState(args.port, args.settings, opener)
-    server = Server(fetcher, args.port, state, args.plugin, opgg.OpggClient(OPGG_CACHE_DIR), args.store)
+    augments = cn_data.MayhemData(cn_data.AramhexData(CN_DATA_DIR),
+                                  cn_data.TencentData(os.path.join(MAYHEM_DIR, 'tencent')),
+                                  mayhem.AugmentSource(MAYHEM_DIR))
+    augments.warm()
+    watcher = None if args.no_ingame else make_watcher(augments)
+    state = AppState(args.port, args.settings, opener, watcher=watcher)
+    server = Server(fetcher, args.port, state, args.plugin, opgg.OpggClient(OPGG_CACHE_DIR), args.store, augments)
     if not args.serve and not single_instance():
         log.info('another instance is running, exit')
         return

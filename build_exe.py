@@ -12,6 +12,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'proxy'))
+import cn_data  # noqa: E402
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PROXY = os.path.join(ROOT, 'proxy')
 BUILD = os.path.join(ROOT, 'build')
@@ -22,6 +25,8 @@ PENGU_SRC = r'D:\Programs\PenguLoader'
 PENGU_FILES = ['core.dll', 'Pengu Loader.exe', 'ModernWpf.dll', 'ModernWpf.Controls.dll',
                'Ookii.Dialogs.Wpf.dll', 'System.ValueTuple.dll', 'version']
 NAME = 'BP助手'
+# 国服海克斯大乱斗统计：每次打包时下载最新的一份放进 exe（运行时不连 GitHub）；下载不了用上次的
+CN_CACHE = r'D:\cache\bp-helper\cn-data'
 
 
 def stage_plugin():
@@ -43,16 +48,27 @@ def stage_pengu():
         f.write('Language=中文\n')
 
 
+def stage_cn_data():
+    dst = os.path.join(STAGE, 'cn-data')
+    m = cn_data.fetch_bundle(dst, cache_dir=CN_CACHE)
+    shutil.copytree(dst, CN_CACHE, dirs_exist_ok=True)  # 下次下载不了时用，也是自己用 Python 跑时读的那份
+    print(f"国服数据 v{m['seq']}（{m['patch']}，截至 {m.get('snapshot_at', '')}）")
+
+
 def main():
     shutil.rmtree(BUILD, ignore_errors=True)
     os.makedirs(STAGE)
     stage_plugin()
     stage_pengu()
+    stage_cn_data()
     data = [
         (os.path.join(STAGE, 'index.js'), '.'),
         (os.path.join(PROXY, 'app.html'), '.'),
         (os.path.join(PROXY, 'app.js'), '.'),
+        (os.path.join(PROXY, 'aram.js'), '.'),
+        (os.path.join(PROXY, 'winocr.ps1'), '.'),
         (os.path.join(STAGE, 'PenguLoader'), 'PenguLoader'),
+        (os.path.join(STAGE, 'cn-data'), 'cn-data'),
     ]
     cmd = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--windowed',
            '--name', NAME, '--distpath', DIST, '--workpath', os.path.join(BUILD, 'work'), '--specpath', BUILD,

@@ -14,7 +14,7 @@
  */
 
 const PLUGIN = 'bp-helper';
-const VERSION = '2.3';
+const VERSION = '2.4';
 const OPGG = 'https://lol-api-champion.op.gg/api/global/champions';
 const DDRAGON = 'https://ddragon.leagueoflegends.com';
 const CACHE_PREFIX = `${PLUGIN}:cache:`;
@@ -1111,6 +1111,139 @@ export async function scoutGame(gf, { myPuuid, roles = {}, fetchJson, onUpdate =
   }));
   scout.status = 'done';
   return snap();
+}
+
+// ───────────────────────── 大乱斗（嚎哭深渊）：队友 / 对手实力 ─────────────────────────
+// 选人时看队友、进游戏后看对面：各自最近的嚎哭深渊对局（普通大乱斗 + 海克斯大乱斗）的胜率、KDA、
+// 每分钟伤害、这个英雄玩过几局。界面在独立窗口（proxy/aram.js），这里只出数据。
+
+export const HA_MAP = 12;
+// 海克斯大乱斗的队列（客户端里 gameMode 是 KIWI）；普通大乱斗是 450
+export const MAYHEM_QUEUES = new Set([2400]);
+const ARAM_MATCHES = 40; // 每人看最近多少条战绩
+const ARAM_MIN_SECONDS = 300; // 短于 5 分钟的（重开 / 秒投）不算
+const ARAM_PRIOR = 10; // 胜率向 50% 收缩的虚拟局数
+const ARAM_FEW = 5; // 少于这么多局只显示数据、不评强弱
+const ARAM_CACHE_MS = 20 * 60000;
+
+export const isMayhemGame = (g) => MAYHEM_QUEUES.has(g?.queueId) || g?.gameMode === 'KIWI';
+
+/** 客户端战绩列表 → 该玩家的嚎哭深渊对局（新的在前，去掉重开局）。 */
+export function parseAramList(json, puuid) {
+  const out = [];
+  const seen = new Set();
+  for (const g of json?.games?.games ?? []) {
+    if (g.mapId !== HA_MAP || (g.gameDuration ?? 9999) < ARAM_MIN_SECONDS || seen.has(g.gameId)) continue;
+    seen.add(g.gameId);
+    const ids = g.participantIdentities ?? [];
+    const ident = ids.find((x) => x.player?.puuid === puuid) ?? (ids.length === 1 ? ids[0] : null);
+    const p = (g.participants ?? []).find((x) => x.participantId === ident?.participantId);
+    if (!p) continue;
+    const s = p.stats ?? {};
+    out.push({
+      gameId: g.gameId, champ: p.championId, win: !!s.win, t: g.gameCreation ?? 0, mayhem: isMayhemGame(g),
+      k: s.kills ?? 0, d: s.deaths ?? 0, a: s.assists ?? 0, dmg: s.totalDamageDealtToChampions ?? 0,
+      mins: (g.gameDuration ?? 0) / 60,
+      augs: [1, 2, 3, 4, 5, 6].map((i) => s[`playerAugment${i}`]).filter((x) => x > 0),
+    });
+  }
+  return out.sort((a, b) => b.t - a.t);
+}
+
+/**
+ * 嚎哭深渊对局 → 实力摘要。champ：这局用的英雄（看他玩这个英雄的熟练度）。
+ * level：strong / normal / weak（收缩后的胜率为主、KDA 为辅），局数太少为 few。
+ */
+export function aramStrength(games, champ = 0) {
+  const n = games.length;
+  if (!n) return { games: 0, level: 'few' };
+  const sum = (f) => games.reduce((t, g) => t + f(g), 0);
+  const wins = sum((g) => (g.win ? 1 : 0));
+  const wrAdj = (wins + ARAM_PRIOR * 0.5) / (n + ARAM_PRIOR);
+  const kda = (sum((g) => g.k) + sum((g) => g.a)) / Math.max(1, sum((g) => g.d));
+  const mins = sum((g) => g.mins);
+  const dpm = mins > 0 ? sum((g) => g.dmg) / mins : 0;
+  const same = champ ? games.filter((g) => g.champ === champ) : [];
+  const score = (wrAdj - 0.5) * 100 + Math.max(-2, Math.min(2, kda - 3)) * 2;
+  const level = n < ARAM_FEW ? 'few' : score >= 4 ? 'strong' : score <= -4 ? 'weak' : 'normal';
+  const champs = {};
+  for (const g of games) {
+    const c = (champs[g.champ] ??= [0, 0]);
+    c[0]++;
+    if (g.win) c[1]++;
+  }
+  return {
+    games: n, mayhem: games.filter((g) => g.mayhem).length, wins, wr: wins / n, wrAdj, kda, dpm,
+    champGames: same.length, champWins: same.filter((g) => g.win).length,
+    recent: games.slice(0, 10).map((g) => g.win), score, level, champs,
+  };
+}
+
+/** 游戏会话 → 嚎哭深渊双方玩家（puuid / 名字 / 英雄），自己标 me。 */
+export function aramPlayers(gf, myPuuid) {
+  const gd = gf?.gameData ?? {};
+  const sel = new Map((gd.playerChampionSelections ?? []).map((s) => [s.puuid || s.summonerInternalName, s]));
+  const build = (team) => team.map((p) => ({
+    puuid: p.puuid ?? '', summonerId: p.summonerId ?? 0, name: riotName(p),
+    championId: p.championId || (sel.get(p.puuid) ?? sel.get(p.summonerInternalName))?.championId || 0,
+    me: !!myPuuid && p.puuid === myPuuid,
+  }));
+  const one = build(gd.teamOne ?? []);
+  const two = build(gd.teamTwo ?? []);
+  const mineOne = one.some((p) => p.me) || !two.some((p) => p.me);
+  return { allies: mineOne ? one : two, enemies: mineOne ? two : one };
+}
+
+/** 选人会话 → 我方玩家（嚎哭深渊选人只看得到自己这边）。 */
+export function aramSelectPlayers(session) {
+  return (session?.myTeam ?? []).map((m) => ({
+    puuid: m.puuid ?? '', summonerId: m.summonerId ?? 0,
+    name: m.gameName ? `${m.gameName}#${m.tagLine ?? ''}` : '',
+    championId: m.championId || 0, me: m.cellId === session.localPlayerCellId,
+  }));
+}
+
+/**
+ * 嚎哭深渊对局的战绩缓存：puuid → { t, status, name, games, error }。
+ * fetchJson 为客户端接口请求函数（测试时可替换）；同一个人 20 分钟内不重复拉。
+ */
+export function aramScout(fetchJson, now = () => Date.now()) {
+  const cache = new Map();
+  const load = async (p, key) => {
+    const entry = { t: now(), status: 'loading', name: p.name };
+    cache.set(key, entry);
+    try {
+      let { puuid } = p;
+      if (!puuid && p.summonerId) puuid = (await fetchJson(`/lol-summoner/v1/summoners/${p.summonerId}`))?.puuid;
+      if (!puuid) throw new Error('拿不到账号信息（可能开了隐藏名字）');
+      if (!entry.name) {
+        const s = await fetchJson(`/lol-summoner/v2/summoners/puuid/${puuid}`).catch(() => null);
+        entry.name = s ? riotName(s) : '';
+      }
+      entry.games = parseAramList(await fetchMatchHistory(puuid, fetchJson, ARAM_MATCHES), puuid);
+      entry.status = 'done';
+    } catch (e) {
+      Object.assign(entry, { status: 'error', error: e?.message ?? String(e) });
+    }
+  };
+  return {
+    /** 当前玩家列表的实力（还没拉过的在后台开始拉，先返回 loading）。 */
+    view(players) {
+      return players.map((p) => {
+        const key = p.puuid || (p.summonerId ? `s${p.summonerId}` : '');
+        let e = key ? cache.get(key) : null;
+        if (key && (!e || (e.status !== 'loading' && now() - e.t > ARAM_CACHE_MS))) {
+          load(p, key);
+          e = cache.get(key);
+        }
+        const base = { name: p.name || e?.name || '', championId: p.championId, me: !!p.me };
+        if (!e) return { ...base, status: 'error', error: '拿不到账号信息（可能开了隐藏名字）' };
+        if (e.status !== 'done') return { ...base, status: e.status, error: e.error ?? '' };
+        return { ...base, status: 'done', ...aramStrength(e.games, p.championId) };
+      });
+    },
+    cache,
+  };
 }
 
 // ───────────────────────── 自我分析：战绩摘要（客户端插件生成） ─────────────────────────
@@ -3094,13 +3227,19 @@ const ui = {
   syncedAfter: 0, // 已经为哪一局（gameId）的结束同步过战绩
   installDir: '', // 英雄联盟安装目录（本地服务据此找 game.cfg，回放跳转用）
   replayBusy: false,
+  queue: null, // 本次选人的队列 { id, mode, mapId }
+  aram: null, // 大乱斗：{ phase: 'select' | 'game', gameId, queue, allies, enemies }（各人实力见 aramStrength）
+  game: null, // 正在进行的嚎哭深渊对局 { gameId, mapId, queueId, mode, championId, alias }：本地服务据此识别局内海克斯
 };
 
 function bridge(session) {
   fetch(`${PROXY}/session`, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain' }, // 简单请求，免 CORS 预检
-    body: JSON.stringify({ session, pool: ui.pool, tier: ui.tier, version: VERSION, scout: ui.scout, me: ui.me, jobs: ui.jobs, installDir: ui.installDir }),
+    body: JSON.stringify({
+      session, pool: ui.pool, tier: ui.tier, version: VERSION, scout: ui.scout, me: ui.me, jobs: ui.jobs, installDir: ui.installDir,
+      aram: ui.aram, game: ui.game,
+    }),
   }).then(async (res) => {
     if (ui.bridgeOk !== true) console.log('[bp-helper] 已连接本地服务（独立窗口）');
     ui.bridgeOk = true;
@@ -3120,10 +3259,40 @@ async function pollSession() {
   } catch {
     return; // 客户端接口暂时不可用
   }
-  if (session && !ui.inSelect) ui.scout = null; // 新的一局选人，上一局的对手分析作废
+  if (session && !ui.inSelect) {
+    // 新的一局选人，上一局的对手分析作废
+    Object.assign(ui, { scout: null, aram: null, game: null, queue: null });
+    loadQueue();
+  }
   ui.inSelect = !!session;
-  if (!session) checkGame();
+  if (session) aramSelect(session);
+  else checkGame();
   bridge(session);
+}
+
+async function loadQueue() {
+  try {
+    const q = (await lcuJson('/lol-gameflow/v1/session'))?.gameData?.queue;
+    if (q) ui.queue = { id: q.id ?? 0, mode: q.gameMode ?? '', mapId: q.mapId ?? 0 };
+  } catch { /* 拿不到就按选人会话判断 */ }
+}
+
+/** 大乱斗选人（有替补席）：看队友最近的嚎哭深渊战绩。 */
+function aramSelect(session) {
+  if (!session.benchEnabled && ui.queue?.mapId !== HA_MAP) return;
+  ui.aram = { phase: 'select', gameId: 0, queue: ui.queue, allies: aramCache.view(aramSelectPlayers(session)), enemies: [] };
+}
+
+/** 大乱斗对局中（含加载界面）：双方实力 + 告诉本地服务我用的英雄（局内识别海克斯用）。 */
+async function aramGame(gf) {
+  const gd = gf?.gameData ?? {};
+  if (!ui.me) await currentMe().catch(() => null);
+  const { allies, enemies } = aramPlayers(gf, ui.me?.puuid);
+  const champ = allies.find((p) => p.me)?.championId ?? 0;
+  const idx = champ ? await getChampionIndex().catch(() => null) : null;
+  const queue = { id: gd.queue?.id ?? 0, mode: gd.queue?.gameMode ?? '', mapId: HA_MAP };
+  ui.game = { gameId: gd.gameId ?? 0, mapId: HA_MAP, queueId: queue.id, mode: queue.mode, championId: champ, alias: (idx?.byId[champ]?.alias ?? '').toLowerCase() };
+  ui.aram = { phase: 'game', gameId: gd.gameId ?? 0, queue, allies: aramCache.view(allies), enemies: aramCache.view(enemies) };
 }
 
 const lcuLimit = limiter(6);
@@ -3132,6 +3301,7 @@ const lcuJson = (path) => lcuLimit(async () => {
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${path}`);
   return res.json();
 });
+const aramCache = aramScout(lcuJson);
 
 /** 进入游戏（加载界面）后，每局分析一次对面的战绩。 */
 async function checkGame() {
@@ -3140,6 +3310,7 @@ async function checkGame() {
   let gameId = 0;
   try {
     if (!IN_GAME_PHASES.has(await lcuJson('/lol-gameflow/v1/gameflow-phase'))) {
+      ui.game = null;
       // 一局打完：等一分钟（服务器出战绩要点时间）把这局加进自我分析
       const last = ui.scout?.gameId ?? 0;
       if (last && ui.syncedAfter !== last) {
@@ -3150,6 +3321,10 @@ async function checkGame() {
     }
     const gf = await lcuJson('/lol-gameflow/v1/session');
     gameId = gf?.gameData?.gameId ?? 0;
+    if ((gf?.map?.id ?? gf?.gameData?.queue?.mapId) === HA_MAP) {
+      await aramGame(gf);
+      return;
+    }
     if (!gameId || ui.scout?.gameId === gameId) return;
     const [me, roleData] = await Promise.all([lcuJson('/lol-summoner/v1/current-summoner'), getRoleTable(ui.tier).catch(() => ({ roles: {} }))]);
     console.log('[bp-helper] 开始分析对手', gameId);
@@ -3173,6 +3348,7 @@ function runJob(job) {
   if (job?.type === 'history') syncHistory();
   else if (job?.type === 'bench' && job.champ > 0 && POSITIONS.includes(job.pos)) runBench(job);
   else if (job?.type === 'replay' && job.gameId > 0) runReplay(job);
+  else if (job?.type === 'itemset' && (job.remove || (job.champ > 0 && Array.isArray(job.blocks)))) runItemSet(job);
 }
 
 async function lcuPost(path, body = {}) {
@@ -3235,6 +3411,47 @@ async function runReplay({ gameId }) {
     console.warn('[bp-helper] 回放失败', e);
   } finally {
     ui.replayBusy = false;
+  }
+}
+
+// ───── 大乱斗：把推荐出装写进游戏内商店（客户端的装备方案），只增删 BP助手 自己的那一套 ─────
+
+export const ITEMSET_UID = 'bp-helper-aram';
+
+/**
+ * 当前装备方案 + 新的一套 → 要写回去的完整内容：去掉以前 BP助手 写的（uid 以 ITEMSET_UID 开头），
+ * 加上新的；set 为 null 时只删不加。玩家自己建的方案原样保留。
+ */
+export function mergeItemSets(current, set) {
+  const keep = (current?.itemSets ?? []).filter((s) => !String(s?.uid ?? '').startsWith(ITEMSET_UID));
+  if (!set) return { ...current, itemSets: keep };
+  return {
+    ...current,
+    itemSets: [...keep, {
+      uid: `${ITEMSET_UID}-${set.champ}`, title: String(set.title).slice(0, 75), type: 'custom', map: 'any', mode: 'any',
+      priority: false, sortrank: 0, startedFrom: 'blank', associatedChampions: [set.champ], associatedMaps: [HA_MAP],
+      preferredItemSlots: [],
+      blocks: set.blocks.map((b) => ({
+        type: String(b.type), hideIfSummonerSpell: '', showIfSummonerSpell: '',
+        items: b.items.map((id) => ({ id: String(id), count: 1 })),
+      })),
+    }],
+  };
+}
+
+async function runItemSet(job) {
+  setJob('itemset', { status: 'running', champ: job.champ ?? 0 });
+  try {
+    const me = await lcuJson('/lol-summoner/v1/current-summoner');
+    if (!me?.summonerId) throw new Error('拿不到当前账号');
+    const path = `/lol-item-sets/v1/item-sets/${me.summonerId}/sets`;
+    const body = mergeItemSets(await lcuJson(path), job.remove ? null : job);
+    const res = await fetch(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, timestamp: Date.now() }) });
+    if (!res.ok) throw new Error(`客户端返回 HTTP ${res.status}`);
+    setJob('itemset', { status: 'done', champ: job.champ ?? 0, removed: !!job.remove });
+  } catch (e) {
+    setJob('itemset', { status: 'error', error: e?.message ?? String(e) });
+    console.warn('[bp-helper] 写装备方案失败', e);
   }
 }
 

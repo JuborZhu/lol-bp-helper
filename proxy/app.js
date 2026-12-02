@@ -1,5 +1,6 @@
 // BP 助手独立窗口：选人数据由客户端插件经本地服务转发，计算与渲染复用插件本身的代码。
 import * as P from '/plugin.js';
+import * as A from '/aram.js';
 
 const TIER_KEYS = ['emerald_plus', 'diamond_plus', 'master_plus', 'platinum_plus', 'all'];
 const EXTRA_CSS = `
@@ -32,13 +33,27 @@ const app = {
     kr: {}, bench: {}, recs: null, items: null, keystones: null, closed: {},
   },
   jobsSig: '{}',
+  // 大乱斗页：插件给的队友 / 对手实力、对局，本地服务识别出的局内三选一
+  aram: null,
+  game: null,
+  ingame: null,
+  aramSig: '',
+  wasAram: false,
 };
+// 大乱斗页给插件排的任务（写装备方案）直接发给本地服务，不经 queueJob（它会重绘，而这是在绘制中调用的）
+const aramPage = A.createAramPage({
+  proxy: location.origin,
+  onChange: () => { if (app.tab === 'aram') render(); },
+  onJob: (job) => { post('/jobs', job).catch(() => {}); },
+});
+const aramView = () => ({ idx: app.idx, session: app.session, aram: app.aram, game: app.game, ingame: app.ingame, jobs: app.self.jobs });
 const $ = (sel) => document.querySelector(sel);
 
 function statusText() {
   if (app.pluginAgo === undefined) return '连接本地服务中…';
   if (app.pluginAgo === null) return '英雄联盟客户端没打开（刚装好的话，需要重启一次客户端）';
   if (app.pluginAgo > 10) return '英雄联盟客户端没打开';
+  if (!app.session && app.game?.mapId === 12) return '大乱斗对局中';
   if (!app.session && app.scout) return app.scout.status === 'loading' ? '游戏中 · 正在分析对手' : '游戏中 · 对手分析';
   return app.session ? '选人中 · 实时同步' : '已连接客户端 · 等待选人';
 }
@@ -59,8 +74,15 @@ function render() {
   renderStatus();
   const body = $('.bph-body');
   const top = body.scrollTop;
-  body.innerHTML = P.renderBody(app);
+  // 大乱斗页的搜索框：重绘后把焦点和光标放回去
+  const search = active?.dataset?.act === 'aram-search' ? [active.selectionStart, active.selectionEnd] : null;
+  body.innerHTML = app.tab === 'aram' ? aramPage.render(aramView()) : P.renderBody(app);
   body.scrollTop = top;
+  if (search) {
+    const el = body.querySelector('[data-act="aram-search"]');
+    el?.focus();
+    el?.setSelectionRange(...search);
+  }
 }
 
 const post = (url, data) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(data) });
@@ -287,6 +309,16 @@ async function poll() {
     app.self.replaySeek = data.replaySeek ?? null;
     onJobs(data.jobs ?? {});
   }
+  // 大乱斗：进入大乱斗选人 / 对局时切到「大乱斗」页（识别时间戳不算变化，免得每次识别都重绘）
+  const ingame = data.ingame ? { ...data.ingame, at: 0 } : null;
+  const aramSig = JSON.stringify([data.aram ?? null, data.game ?? null, ingame]);
+  const aramChanged = aramSig !== app.aramSig;
+  if (aramChanged) {
+    Object.assign(app, { aramSig, aram: data.aram ?? null, game: data.game ?? null, ingame: data.ingame ?? null });
+  }
+  const isAram = A.isAramView({ session: data.session, aram: data.aram, game: data.game });
+  if (isAram && !app.wasAram && app.tab !== 'pool') app.tab = 'aram';
+  app.wasAram = isAram;
   // 对手分析（加载界面）：新的一局切到「对手」页
   const scoutSig = JSON.stringify(data.scout ?? null);
   const scoutChanged = scoutSig !== app.scoutSig;
@@ -301,7 +333,7 @@ async function poll() {
       Object.assign(app, { session: null, signature: '', analysis: null, posOverride: '', enemyPos: {} });
       app.seq++;
       render();
-    } else if (scoutChanged || (jobsChanged && app.tab === 'self') || app.renderPending) {
+    } else if (scoutChanged || (jobsChanged && ['self', 'aram'].includes(app.tab)) || (aramChanged && app.tab === 'aram') || app.renderPending) {
       render();
     } else {
       renderStatus(); // 只更新状态，避免打断英雄池输入
@@ -310,6 +342,14 @@ async function poll() {
   }
   app.session = session;
   const sig = P.sessionSignature(session);
+  if (isAram) {
+    // 大乱斗选人：没有分路和禁用，排位那套推荐不适用，只刷新大乱斗页
+    const changed = sig !== app.signature || aramChanged;
+    app.signature = sig;
+    if (app.tab === 'aram' && (changed || app.renderPending)) render();
+    else renderStatus();
+    return;
+  }
   if (sig !== app.signature) {
     app.signature = sig;
     if (app.tab === 'pool' || app.tab === 'self') app.tab = 'rec'; // 新的选人变化时切回推荐页
@@ -343,6 +383,10 @@ function bindEvents() {
     const t = e.target.closest('button');
     if (!t || t.disabled) return;
     const s = app.self;
+    if (app.tab === 'aram' && aramPage.click(t, aramView())) {
+      render();
+      return;
+    }
     if (t.dataset.tab) {
       app.tab = t.dataset.tab;
       if (app.tab === 'self') ensureSelfData();
@@ -428,6 +472,9 @@ function bindEvents() {
   root.addEventListener('focusout', () => {
     if (app.renderPending) setTimeout(() => app.renderPending && render(), 0);
   });
+  root.addEventListener('input', (e) => {
+    if (app.tab === 'aram' && aramPage.input(e.target)) render();
+  });
   root.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && e.target.dataset?.act === 'add') addToPool(e.target);
   });
@@ -435,7 +482,7 @@ function bindEvents() {
 
 async function main() {
   const style = document.createElement('style');
-  style.textContent = P.CSS + EXTRA_CSS;
+  style.textContent = P.CSS + A.CSS + EXTRA_CSS;
   document.head.appendChild(style);
   bindEvents();
   try {
