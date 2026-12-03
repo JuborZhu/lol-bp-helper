@@ -73,7 +73,8 @@ proxy/replay.py          回放跳转
 proxy/aram.js            独立窗口的「大乱斗」页（选英雄推荐、实力、海克斯、按海克斯调整出装）
 proxy/cn_data.py         海克斯大乱斗国服数据（aramhex-data + 腾讯），国服优先、OP.GG 兜底
 proxy/mayhem.py          OP.GG 海克斯数据 + 局内三选一识别线程
-proxy/ocr.py             截游戏画面（GDI）+ Windows OCR 子进程（winocr.ps1）
+proxy/ocr.py             截游戏画面 + Windows OCR 子进程（winocr.ps1）
+proxy/dxgi_capture.py    DXGI 桌面复制截屏（游戏画面直接送显示器时 GDI 截到旧画面；HDR 桌面转 8 位）
 proxy/overlay.py         游戏上方的置顶推荐提示（tkinter）
 proxy/bp_helper_exe.py   exe 入口：安装器 / 窗口启动器 / 后台服务
 build_exe.py             打包成单个 exe（PyInstaller，需本机装有 Pengu Loader，路径见 PENGU_SRC）

@@ -56,7 +56,7 @@ import mayhem
 import opgg
 import replay
 
-VERSION = '2.4'
+VERSION = '2.4.1'
 HOST = '127.0.0.1'
 PORT = 47321
 # 打包成 exe（bp_helper_exe.py）给朋友用时：数据放 %LOCALAPPDATA%\bp-helper，页面与插件用 exe 自带的

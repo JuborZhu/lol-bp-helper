@@ -31,7 +31,7 @@ const deltaClass = (d) => (d == null ? '' : d >= 0.01 ? 'good' : d <= -0.01 ? 'b
 export const shrink = (wins, games, prior, strength) => (wins + prior * strength) / (games + strength);
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 
-/** 海克斯说明（带 <crit> 等标签、数值是 ? 或 @变量@）→ 纯文本。 */
+/** 海克斯说明（带 <crit> 等标签、%i:图标%、{{ 变量 }}，数值是 ? 或 @变量@）→ 纯文本。 */
 export function plainTip(tip) {
   return String(tip ?? '')
     .replace(/<br\s*\/?>/gi, ' ')
@@ -39,6 +39,9 @@ export function plainTip(tip) {
     .replace(/<flavorText>[\s\S]*?<\/flavorText>/g, '')
     .replace(/<[^>]+>/g, '')
     .replace(/@[^@\s]*@/g, '?')
+    .replace(/%i:[A-Za-z]+%/g, '') // 行内图标
+    .replace(/\{\{\s*Item_Keyword_\w+\s*\}\}/g, '')
+    .replace(/\{\{[^}]*\}\}/g, '?')
     .replace(/&nbsp;/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -437,8 +440,9 @@ export function adjustBuild(build, augs = [], items = {}, enemy = null) {
  */
 export function itemSetBlocks(adj, champName, buyable) {
   if (!adj) return null;
-  const ok = (id) => !buyable || buyable[baseItemId(id)];
-  const ids = (list) => [...new Set(list.map(baseItemId))].filter(ok);
+  // 大乱斗专用装备换回原装备；原装备在嚎哭深渊买不到的（如毁坏仪式只有 123430）保留专用 id
+  const norm = (id) => (!buyable || buyable[baseItemId(id)] ? baseItemId(id) : String(id));
+  const ids = (list) => [...new Set(list.map(norm))].filter((id) => !buyable || buyable[id]);
   const blocks = [];
   const add = (type, list) => {
     const l = ids(list);

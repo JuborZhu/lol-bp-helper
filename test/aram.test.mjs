@@ -332,6 +332,10 @@ test('itemSetBlocks：写进商店的方案（大乱斗专用装备换回原装�
   assert.deepEqual(block('后续可选'), ['3161', '3031', '3033']); // 123031 换成 3031 后去重，9999 买不到
   assert.equal(block('出门装'), undefined); // 1055 不在装备表里
   assert.equal(itemSetBlocks(null, 'x', ITEMS), null);
+  // 原装备在嚎哭深渊买不到（Data Dragon 里 maps.12 为 false，装备表里没有）：保留大乱斗专用 id
+  const only = { ...ITEMS, 123430: { name: '毁坏仪式', tags: [], gold: 3100, from: [] } };
+  const adj2 = adjustBuild({ ...BUILD, core: [{ ids: ['123430', '3089'], play: 3000, win: 1600 }] }, [], only);
+  assert.deepEqual(itemSetBlocks(adj2, '安妮', only).blocks.find((b) => b.type.startsWith('核心三件')).items, ['123430', '3089']);
 });
 
 test('mergeItemSets：只替换 BP助手 自己的那一套，玩家自己的方案不动', () => {
@@ -360,6 +364,8 @@ test('sortAugments / groupByRarity / searchAugments / plainTip', () => {
   assert.equal(searchAugments(sorted, '').length, 5);
   assert.equal(plainTip(CRIT.tip), '获得25%暴击几率。');
   assert.equal(plainTip('获得<scaleAF>@Value@适应之力</scaleAF>'), '获得?适应之力');
+  assert.equal(plainTip('附带<magicDamage>@Dmg@魔法伤害</magicDamage>%i:OnHit%攻击特效'), '附带?魔法伤害攻击特效');
+  assert.equal(plainTip('{{ Item_Keyword_OnHit }}使技能冷却缩短，用【{{SpellName}}】打中时'), '使技能冷却缩短，用【?】打中时');
 });
 
 test('isAramView / teamPower', () => {

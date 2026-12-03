@@ -14,7 +14,7 @@
  */
 
 const PLUGIN = 'bp-helper';
-const VERSION = '2.4';
+const VERSION = '2.4.1';
 const OPGG = 'https://lol-api-champion.op.gg/api/global/champions';
 const DDRAGON = 'https://ddragon.leagueoflegends.com';
 const CACHE_PREFIX = `${PLUGIN}:cache:`;

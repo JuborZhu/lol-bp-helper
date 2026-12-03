@@ -170,12 +170,19 @@ class FakeOverlay:
     def __init__(self):
         self.shown = []
         self.hidden = 0
+        self.calls = []
 
     def show(self, labels):
         self.shown.append(labels)
 
     def hide(self):
         self.hidden += 1
+
+    def arm(self):
+        self.calls.append('arm')
+
+    def off(self):
+        self.calls.append('off')
 
 
 GAME = {'gameId': 7, 'mapId': 12, 'championId': 81, 'alias': 'ezreal'}
@@ -242,6 +249,8 @@ class WatcherTest(unittest.TestCase):
         w.update(None)
         self.assertTrue(self.wait(lambda: not w.thread.is_alive()))
         self.assertEqual(w.status, {'state': 'off'})
+        # 提示窗口对局一开始就挂上去（出卡时不用切出去再切回来），对局结束才整个关掉
+        self.assertEqual(self.overlay.calls, ['arm', 'off'])
 
     def test_not_howling_abyss(self):
         w = self.make([[]])

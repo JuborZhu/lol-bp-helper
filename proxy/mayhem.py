@@ -306,7 +306,7 @@ class Watcher:
 
     capture(region) → {'path', 'scale', 'left', 'top', 'w', 'h', 'win', 'crop', 'fp'}：region 为 None 时截默认区域，
       否则截游戏画面里这个比例区域；fp 是画面的粗略指纹（没变就不用再认字）；截不到抛 CaptureError。
-    ocr(path) → [{'text', 'x', 'y', 'w', 'h'}]；overlay 有 show(labels) / hide()；level() → 当前等级或 None
+    ocr(path) → [{'text', 'x', 'y', 'w', 'h'}]；overlay 有 arm() / show(labels) / hide() / off()；level() → 当前等级或 None
     （Live Client Data API）。都可替换（测试用）。calib_file：记住各窗口大小下标题条的位置。
     """
 
@@ -386,6 +386,7 @@ class Watcher:
 
     def _run(self):
         _lower_thread_priority()
+        self._overlay('arm')  # 对局一开始就把提示窗口挂到最上层，出卡时直接画，不用切出去再切回来
         augments, misses, shown = None, 0, False
         loaded_for = None
         while True:
@@ -424,7 +425,7 @@ class Watcher:
                     self._hide()
                     self._set(offers=[])
             self._sleep(self.next_interval(shown))
-        self._hide()
+        self._overlay('off')
 
     def next_interval(self, shown=False, now=None):
         """下一次看屏幕的间隔：三选一在 / 刚消失 / 刚升到给海克斯的等级时快看，其余慢看；拿不到等级时用默认间隔。"""
@@ -448,9 +449,13 @@ class Watcher:
         self.wake.clear()
 
     def _hide(self):
+        self._overlay('hide')
+
+    def _overlay(self, cmd):
+        """cmd：arm（对局开始）/ hide（卡消失）/ off（对局结束）。"""
         if self.overlay:
             try:
-                self.overlay.hide()
+                getattr(self.overlay, cmd)()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -497,9 +502,13 @@ class Watcher:
         with self.lock:
             hist = list(self._status.get('history') or [])
             ids = sorted(o['id'] for o in ranked)
-            if not hist or sorted(o['id'] for o in hist[-1]) != ids:
+            new = not hist or sorted(o['id'] for o in hist[-1]) != ids
+            if new:
                 hist.append(ranked)
             self._status = {**self._status, 'offers': ranked, 'history': hist[-8:], 'at': int(time.time() * 1000)}
+        if new:
+            log.info('mayhem offers %s (level %s, %.1fs after level-up, via %s, %s)', '/'.join(o['name'] for o in ranked),
+                     self._lvl, time.time() - self._lvl_at if self._lvl_at > 0 else -1, shot.get('via', '?'), self.stats)
         if self.overlay:
             s = shot['scale'] or 1
             labels = []
